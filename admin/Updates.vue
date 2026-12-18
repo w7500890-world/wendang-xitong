@@ -15,7 +15,7 @@ async function run(action){
   try{
     const target=state.value.latest
     const wasPending=pending.value
-    const next=action==='install'?await confirmWrite('update',{action,target},'确认更新'):await api('update',action?{action}:undefined)
+    const next=action==='install'?await confirmWrite('update',{action,target},'确认更新',`将安装 ${target.slice(0,12)}。服务会短暂重启。`,{confirmButtonText:'确认更新'}):await api('update',action?{action}:undefined)
     if(disposed)return
     state.value=next
     error.value=''

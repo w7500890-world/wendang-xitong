@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { fixture, listen } from './fixture.js'
 import { adminAuth } from '../server/auth.js'
-import { normalizeIP, parseTarget } from '../server/files.js'
+import { day, normalizeIP, parseTarget } from '../server/files.js'
 import { updates } from '../server/updates.js'
 
 test('admin APIs require a valid session, same-origin requests and no password after login',async t=>{
@@ -156,6 +156,40 @@ test('IP restrictions apply to direct reads; reports retain actual rejection sta
   assert.deepEqual([report.zh,report.en,report.views,report.denied,report.unique],[1,1,2,2,2])
   assert.equal((await api('records?status=403&q=192.0.2&lang=zh')).body.total,1)
   assert.equal((await api('records?status=503')).body.total,1)
+})
+test('custom reports include both Beijing dates, count each IP once and distinguish expired logs from zero',async t=>{
+  const {api,login,db,settings}=await fixture(t)
+  const today=Date.parse(day()+'T00:00:00+08:00')
+  const ago=n=>day(today-n*86400000)
+  const range=(from,to)=>api(`reports?from=${from}&to=${to}`)
+  assert.equal((await range(ago(3),ago(1))).status,401)
+  await login()
+  const first=today-3*86400000
+  for(const [at,ip,lang,status] of [[first-1,'a','zh',200],[first,'a','zh',200],[first,'b','en',403],
+    [today-1,'a','en',200],[today-1,'c','en',200],[today,'d','zh',200]]){
+    await db.run('INSERT INTO docs_records(kind,date_key,body) VALUES($1,$2,$3)',['access',day(at),{ip,lang,status,at}])
+  }
+  const {body:r}=await range(ago(3),ago(1))
+  assert.deepEqual([r.views,r.unique,r.zh,r.en,r.denied],[3,2,1,2,1])
+  assert.deepEqual(r.days.map(row=>[row.date,row.views]),[[ago(1),2],[ago(2),0],[ago(3),1]])
+  assert.deepEqual((await range(ago(0),ago(0))).body,(await api('reports?days=1')).body)
+  assert.equal((await settings({retention:2})).status,200)
+  const partial=(await range(ago(2),ago(1))).body
+  assert.equal(partial.retainedFrom,ago(1))
+  assert.deepEqual([partial.views,partial.days[1].views],[2,null])
+  assert.equal((await range(ago(3),ago(2))).body.views,null)
+  assert.equal((await api('reports?days=30')).body.days.length,2)
+})
+test('report ranges validate real dates, the 366-day boundary, future and ambiguous requests',async t=>{
+  const {api,login}=await fixture(t);await login()
+  const leap=(await api('reports?from=2024-02-28&to=2024-03-01')).body
+  assert.deepEqual(leap.days.map(row=>row.date),['2024-03-01','2024-02-29','2024-02-28'])
+  assert.equal((await api('reports?from=2024-01-01&to=2024-12-31')).body.days.length,366)
+  for(const q of ['days=7abc','days=7&days=1','from=2024-03-01','to=2024-03-01','from=2023-02-29&to=2023-03-01',
+    'from=2024-2-29&to=2024-03-01','from=2024-03-01&to=2024-02-29','from=2024-01-01&to=2025-01-01',
+    'from=2999-01-01&to=2999-01-02','days=1&from=2024-02-29&to=2024-03-01','from=2024-02-29&from=2024-02-28&to=2024-03-01']){
+    assert.equal((await api('reports?'+q)).status,400,q)
+  }
 })
 test('user rules require an active profile from the configured upstream, never URL claims',async t=>{
   const base=await listen(t,createServer((req,res)=>{

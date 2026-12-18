@@ -40,13 +40,14 @@ export async function api(path,input){
 export function failure(e){
   if(e!=='cancel'&&e!=='close')notify(e.message||'请求失败，请重试')
 }
-export async function confirmWrite(path,body,title){
-  const update=path==='update'
-  const current=generation
-  await ElMessageBox.confirm(update?`将安装 ${body.target.slice(0,12)}。服务会短暂重启。`:title,update?'确认更新':'确认操作',{
-    confirmButtonText:update?'确认更新':'确认',cancelButtonText:'取消',closeOnClickModal:false,
-    confirmButtonType:body.restore||body.remove?'danger':'primary'
+export function confirmAction(title,message,{danger=false,confirmButtonText='确定',cancelButtonText='取消'}={}){
+  return ElMessageBox.confirm(message,title,{
+    confirmButtonText,cancelButtonText,confirmButtonType:danger?'danger':'primary',closeOnClickModal:false
   })
+}
+export async function confirmWrite(path,body,title,message,options){
+  const current=generation
+  await confirmAction(title,message,options)
   if(current!==generation)throw Error('请重新登录')
   return api(path,body)
 }

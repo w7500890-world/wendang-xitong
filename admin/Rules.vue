@@ -13,7 +13,8 @@ async function change(rule){
   try{
     const remove=!!rule.id
     const payload=remove?{remove:rule.id}:{...rule,until:rule.until?.getTime()||0}
-    await confirmWrite('rules',payload,(remove?'解除限制：':'限制访问：')+rule.target)
+    const action=remove?'解除限制':'限制访问'
+    await confirmWrite('rules',payload,action,remove?`确定解除对 ${rule.target} 的访问限制？`:`确定限制 ${rule.target} 访问文档？`,{danger:remove})
     draft.value=null;notify('黑名单已更新','success');await load()
   }catch(e){failure(e)}
 }

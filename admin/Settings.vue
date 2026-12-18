@@ -14,7 +14,7 @@ onMounted(async()=>{try{bind(await api('settings'))}catch(e){failure(e)}})
 async function save(){
   saving.value=true
   try{
-    bind(await confirmWrite('settings',settings.value,'保存系统设置'))
+    bind(await confirmWrite('settings',settings.value,'保存系统设置','确定保存当前系统设置？'))
     notify('设置已保存','success')
   }catch(e){failure(e)}finally{saving.value=false}
 }

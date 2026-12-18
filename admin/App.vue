@@ -1,9 +1,9 @@
 <script setup>
 import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, watch, watchEffect } from 'vue'
-import { ElCheckbox,ElConfigProvider,ElMenu,ElMenuItem,ElMessageBox,ElMenuItemGroup,ElSkeleton } from 'element-plus'
+import { ElCheckbox,ElConfigProvider,ElMenu,ElMenuItem,ElMenuItemGroup,ElSkeleton } from 'element-plus'
 import zh from 'element-plus/es/locale/lang/zh-cn'
 import { Reading, Document, Files, User, Lock, Histogram, Setting, List, View, SwitchButton, Sunny, Moon, Fold, Expand, UploadFilled, Refresh, Link } from '@element-plus/icons-vue'
-import { account, api, canRemember, clearSession, failure, observeSession } from './api.js'
+import { account, api, canRemember, clearSession, confirmAction, failure, observeSession } from './api.js'
 const Reports=defineAsyncComponent(()=>import('./Reports.vue'))
 
 const Content=defineAsyncComponent(()=>import('./Content.vue'))
@@ -29,7 +29,7 @@ watchEffect(()=>{
 function toggle(){dark.value=!dark.value;localStorage.setItem('docs_console_theme',dark.value?'dark':'light')}
 async function discard(){
   if(!dirty.value)return true
-  try{await ElMessageBox.confirm('当前修改尚未保存，离开后将丢失。','放弃修改？',{type:'warning',confirmButtonText:'放弃修改',cancelButtonText:'继续编辑'});return true}catch{return false}
+  try{await confirmAction('放弃修改？','当前修改尚未保存，离开后将丢失。',{danger:true,confirmButtonText:'放弃修改',cancelButtonText:'继续编辑'});return true}catch{return false}
 }
 async function go(id,force=false){
   if(mobile.value)hidden.value=true
@@ -125,7 +125,9 @@ onUnmounted(()=>{stop?.();layout?.disconnect();narrow.removeEventListener('chang
           <span v-if="!mobile" class="username">{{account}}</span>
           <el-tooltip content="退出登录"><el-button text aria-label="退出登录" :icon="SwitchButton" @click="logout"/></el-tooltip>
         </header>
-        <main class="panel" :key="refresh"><component :is="active[3]" :page="page" @go="go" @dirty="dirty=$event"/></main>
+        <main class="panel" :key="page==='report'?'report':refresh">
+          <component :is="active[3]" v-bind="page==='report'?{refreshId:refresh}:{page}" @go="go" @dirty="dirty=$event"/>
+        </main>
       </section>
     </div>
   </el-config-provider>

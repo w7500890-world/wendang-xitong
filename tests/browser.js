@@ -46,7 +46,7 @@ async function setup(t,options){
   async function confirm(){
     const prompt=page.locator('.el-message-box')
     await expect(prompt.locator('input:visible')).toHaveCount(0)
-    await prompt.getByRole('button',{name:'确认',exact:true}).click()
+    await prompt.getByRole('button',{name:'确定',exact:true}).click()
     await expect(prompt).toBeHidden()
   }
   return {...f,page,menu,button,mobile,fit,shot,signIn,confirm}
@@ -296,6 +296,59 @@ test('remembered admin ignores host account changes, never sends host credential
     await switchTo('alice')
   }
   expect(leaked).toEqual([])
+})
+test('custom dates filter the report, persist across refresh and fit on narrow screens',async t=>{
+  const {page,button,shot,signIn}=await setup(t)
+  await signIn()
+  const rows=page.locator('.reports .el-table__body tr')
+  await expect(rows).toHaveCount(7)
+  await page.getByText('自定义',{exact:true}).click()
+  const start=page.getByPlaceholder('开始日期'),end=page.getByPlaceholder('结束日期')
+  await expect(start).toBeVisible();await expect(end).toBeVisible()
+  await shot('reports-custom')
+  await start.fill('2024-02-28');await start.press('Enter')
+  await end.fill('2024-03-01');await end.press('Enter')
+  await expect(rows).toHaveCount(3);await expect(rows.nth(1)).toContainText('2024-02-29')
+  await expect(page.locator('.metrics .el-statistic__content').first()).toHaveText('—')
+  const refreshed=page.waitForResponse(r=>r.url().endsWith('/reports?from=2024-02-28&to=2024-03-01'))
+  await button('刷新').click();await refreshed;await expect(rows).toHaveCount(3)
+  await start.fill('2024-03-02');await start.press('Enter')
+  await expect(page.getByText('开始日期不能晚于结束日期')).toBeVisible();await expect(rows).toHaveCount(0)
+  await start.fill('2024-03-01');await start.press('Enter');await expect(rows).toHaveCount(1)
+  for(const width of [375,320]){
+    await page.setViewportSize({width,height:700})
+    await expect.poll(()=>page.locator('html,.report-heading,.report-dates,.report-dates input,.report-heading .el-segmented__item-label')
+      .evaluateAll(items=>items.every(el=>el.scrollWidth<=el.clientWidth+1))).toBe(true)
+    await shot(`reports-${width}`)
+  }
+  await page.getByText('近 30 天',{exact:true}).click();await expect(rows).toHaveCount(30);await expect(start).toBeHidden()
+  await page.getByText('今天',{exact:true}).click();await expect(rows).toHaveCount(1)
+})
+test('settings confirmation stays centered like the ticket console and cannot submit on backdrop click',async t=>{
+  const {page,menu,button,shot,signIn,confirm}=await setup(t)
+  await signIn();await menu('系统设置')
+  const input=page.getByLabel('独立文档页名称（页头与标签页）')
+  await input.fill('确认框测试')
+  const box=page.locator('.el-message-box')
+  let saves=0
+  page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith('/api/settings'))saves++})
+  await button('保存设置').click()
+  await expect(box).toContainText('确定保存当前系统设置？')
+  await expect(box).toHaveCSS('border-radius','16px')
+  await page.mouse.click(3,3);await expect(box).toBeVisible()
+  for(const width of [1920,375,320]){
+    await page.setViewportSize({width,height:width>1000?906:667})
+    await expect.poll(()=>box.evaluate(el=>{
+      const r=el.getBoundingClientRect()
+      return r.width===Math.min(448,innerWidth-16)&&Math.abs(r.x*2+r.width-innerWidth)<2&&el.scrollWidth<=el.clientWidth+1
+    })).toBe(true)
+    await shot(`confirm-${width}`)
+  }
+  await button('取消').click();await expect(box).toBeHidden();expect(saves).toBe(0)
+  await expect(input).toHaveValue('确认框测试')
+  await button('切换主题').click();await button('保存设置').click()
+  await expect(box).toHaveCSS('background-color','rgb(30, 41, 59)')
+  await confirm();await expect(page.getByText('设置已保存')).toBeVisible();expect(saves).toBe(1)
 })
 test('admin uses the login session; history restore; dirty prevention; navigation and logout',async t=>{
   const {page,shot,menu,button,content,confirm,signIn,url}=await setup(t)

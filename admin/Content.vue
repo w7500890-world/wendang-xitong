@@ -1,9 +1,9 @@
 <script setup>
 import { computed, onMounted, ref, watch, onUnmounted } from 'vue'
-import { ElMessageBox, ElTable, ElTableColumn, ElDialog } from 'element-plus'
+import { ElTable, ElTableColumn, ElDialog } from 'element-plus'
 import { notify } from './feedback.js'
 import { Download, Upload, Edit, Check, RefreshLeft } from '@element-plus/icons-vue'
-import { api, bytes, confirmWrite, download, failure, when } from './api.js'
+import { api, bytes, confirmAction, confirmWrite, download, failure, when } from './api.js'
 import Preview from './Preview.vue'
 
 const {page}=defineProps({page:String})
@@ -26,7 +26,7 @@ async function save(){
   if(!changed.value||loading.value)return
   loading.value=true
   try{
-    file.value=await confirmWrite('documents/'+page,{text:text.value,revision:file.value.revision},`发布 ${page}.md`)
+    file.value=await confirmWrite('documents/'+page,{text:text.value,revision:file.value.revision},'发布文档',`确定发布 ${page}.md 的最新内容？`)
     text.value=file.value.text;notify('已发布 '+page+'.md','success')
   }catch(e){failure(e)}finally{loading.value=false}
 }
@@ -37,7 +37,7 @@ async function upload(e){
     if(!/\.md$/i.test(chosen.name)||chosen.size>1048576)throw Error('请选择 1 MiB 以内的 Markdown 文件')
     const decoded=new TextDecoder('utf-8',{fatal:true}).decode(await chosen.arrayBuffer())
     if(!decoded.trim()||decoded.includes('\0'))throw Error('文件为空或格式无效')
-    if(changed.value)await ElMessageBox.confirm('导入将替换尚未保存的内容。','导入文档',{confirmButtonText:'替换',cancelButtonText:'取消'})
+    if(changed.value)await confirmAction('导入文档','导入将替换尚未保存的内容。',{danger:true,confirmButtonText:'替换'})
     text.value=decoded
   }catch(error){failure(error)}
 }
@@ -51,7 +51,7 @@ async function getFile(row,preview=false){
 async function restore(row){
   try{
     const revision=files.value.find(f=>f.lang===row.lang).revision
-    await confirmWrite('documents/'+row.lang,{restore:row.id,revision},`将 ${row.lang}.md 恢复到 ${when(row.at)}`)
+    await confirmWrite('documents/'+row.lang,{restore:row.id,revision},'恢复历史版本',`确定将 ${row.lang}.md 恢复到 ${when(row.at)}？`,{danger:true})
     selected.value=null;notify('历史版本已恢复','success');await load()
   }catch(e){failure(e)}
 }

@@ -68,7 +68,6 @@ small,.username{color:var(--muted);font-size:13px}
 .preview .md-content img{max-width:100%}
 .preview .md-content ul,.preview .md-content ol{padding-inline-start:24px}
 .veil{position:fixed;inset:0;background:#0004;z-index:19}
-.el-message-box{max-width:calc(100vw - 30px)}
 @media(max-width:900px){
   .rail{position:fixed;left:0;width:222px;z-index:21}
   .toolbar{height:52px;padding:0 10px}
