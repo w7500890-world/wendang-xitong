@@ -10,7 +10,8 @@ async function setup(t){
   mkdirSync('.data',{recursive:true})
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome'})
   t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1366,height:812}})
+  const context=await browser.newContext({viewport:{width:1366,height:812}})
+  const page=await context.newPage()
   page.setDefaultTimeout(6000)
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
@@ -37,17 +38,26 @@ async function setup(t){
   }
   return {...f,page,menu,button,mobile,fit,shot,signIn,confirm}
 }
-test('reader switches languages and themes, searches, preserves chapters and fits 375px',async t=>{
+test('standalone reader follows Sub2API across tabs, preserves chapters and fits 375px',async t=>{
   const {page,url,shot,mobile,fit,button}=await setup(t)
-  await page.goto(url+'/docs/?lang=zh&theme=light')
+  const host=await page.context().newPage()
+  await host.goto(url+'/docs/healthz')
+  await host.evaluate(()=>{localStorage.setItem('sub2api_locale','zh');localStorage.setItem('theme','light')})
+  await page.goto(url+'/docs/')
   await expect(page.locator('article h1')).toContainText('欢迎')
+  await expect(page.locator('#main-header .brand')).toHaveText('灵VAI')
+  await expect(page.locator('#main-header button')).toHaveCount(0)
   await shot('reader')
   await page.getByPlaceholder('搜索文档').fill('CC Switch')
   await page.locator('.nav-item a').filter({hasText:'下载'}).click()
   await expect(page.locator('article h1')).toContainText('下载')
-  await page.locator('#main-header button').first().click()
+  await host.evaluate(()=>{localStorage.setItem('sub2api_locale','en-US');localStorage.setItem('theme','dark')})
   await expect(page.locator('article h1')).toContainText('Download')
-  await button('Change theme').click()
+  await expect(page.locator('#main-header .login')).toHaveText('Sign in')
+  await expect(page.locator('.nav-category-name').last()).toHaveText('Connecting to models')
+  await expect(page.locator('html')).toHaveClass(/dark/)
+  await page.reload()
+  await expect(page.locator('article h1')).toContainText('Download')
   await expect(page.locator('html')).toHaveClass(/dark/)
   await shot('reader-dark')
   await mobile();await fit();await shot('reader-mobile')
@@ -66,10 +76,42 @@ test('embedded reader tracks same-origin host and removes credentials, without d
   await page.evaluate(()=>{document.documentElement.classList.add('dark');document.documentElement.lang='en-US'})
   await expect(frame.locator('html')).toHaveClass(/dark/)
   await expect(frame.locator('article h1')).toContainText('Welcome')
+  await expect(frame.getByPlaceholder('Search docs')).toBeVisible()
+  await expect(frame.locator('.nav-category-name').first()).toHaveText('Getting started')
   await shot('embedded')
   await page.evaluate(()=>{document.documentElement.classList.remove('dark');document.documentElement.lang='zh'})
   await expect(frame.locator('article h1')).toContainText('欢迎')
+  await expect(frame.getByPlaceholder('搜索文档')).toBeVisible()
+  await expect(frame.locator('.nav-category-name').first()).toHaveText('开始使用')
   expect(await page.evaluate(()=>localStorage.getItem('auth_token'))).toBeNull()
+})
+test('new window with the same embedded URL restores the header without moving content',async t=>{
+  const {page,url}=await setup(t)
+  const src='/docs/?ui_mode=embedded&theme=dark&lang=en&token=sample'
+  await page.route(url+'/host',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><body style="margin:0"><iframe style="display:block;width:100%;height:100dvh;border:0" src="${src}"></iframe><a style="position:fixed;top:8px;right:8px" href="${src}" target="_blank" rel="noopener">Open</a></body>`}))
+  await page.context().route(url+'/api/v1/auth/me',route=>route.fulfill({json:{data:{id:42}}}))
+  await page.goto(url+'/host')
+  const frame=page.frameLocator('iframe')
+  await expect(frame.locator('article h1')).toContainText('Welcome')
+  await expect(frame.locator('#main-header')).toHaveCount(0)
+  const opened=page.waitForEvent('popup')
+  await page.getByText('Open',{exact:true}).click()
+  const tab=await opened
+  await expect(tab.locator('article h1')).toContainText('Welcome')
+  await expect(tab.locator('#main-header .brand')).toBeVisible()
+  await expect(tab.locator('#main-header .login')).toHaveText('Dashboard')
+  await expect(tab.locator('#main-header button')).toHaveCount(0)
+  await expect(tab.locator('html')).toHaveClass(/dark/)
+  await expect(tab).toHaveURL(url+'/docs/')
+  for(const width of [1640,1024,375]){
+    const size={width,height:760}
+    await page.setViewportSize(size);await tab.setViewportSize(size)
+    for(const selector of ['#doc-content','article h1',width>760?'.search-box':'.mobile-bar']){
+      const box=await tab.locator(selector).boundingBox()
+      expect(box).not.toBeNull()
+      await expect.poll(()=>frame.locator(selector).boundingBox()).toEqual(box)
+    }
+  }
 })
 test('admin writes only after verification; history restore; dirty prevention; navigation and logout',async t=>{
   const {page,shot,menu,button,content,confirm,signIn,url}=await setup(t)
@@ -113,6 +155,8 @@ test('admin manages IP rules, mobile menu, dark mode and entry address',async t=
   await expect(page.locator('html')).toHaveClass(/dark/);await expect(page.locator('.el-table__body tr')).toHaveCount(7)
   await expect(button('打开菜单')).toBeVisible();await fit();await expect(page.locator('.el-message')).toHaveCount(0);await shot('admin-mobile')
   await button('打开菜单').click();await menu('系统设置')
+  await expect(page.getByLabel('独立文档页名称（页头与标签页）')).toHaveValue('灵VAI')
+  await expect(page.getByText('默认语言')).toHaveCount(0)
   await page.getByLabel('管理入口').fill('console')
   await fit();await button('保存设置').click();await confirm()
   await expect(page).toHaveURL(url+'/docs/console/');await expect(page.getByPlaceholder('请输入账号')).toHaveValue('')

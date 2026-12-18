@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, shallowRef, watch, nextTick, onMounted, onUnmounted, watchEffect } from 'vue'
-import { Menu, X, Search, House, ChevronRight, ArrowUp, Sun, Moon, Languages, ArrowLeft, ArrowRight, RotateCw } from '@lucide/vue'
-import { dark, mode, embedded, lang, t, siteToken, defaults } from '../shared/appearance.js'
+import { Menu, X, Search, House, ChevronRight, ArrowUp, ArrowLeft, ArrowRight, RotateCw } from '@lucide/vue'
+import { embedded, lang, t, siteToken } from '../shared/appearance.js'
 import { parseDocument, copyCode } from '../shared/render.js'
 import { readRoute, routeHash } from '../shared/model.js'
 
@@ -11,7 +11,7 @@ const current=computed(()=>model.value?.pages[index.value])
 const view=computed(()=>current.value && model.value.render(current.value))
 const groups=computed(()=>model.value?.categories.map(group=>({...group,pages:group.pages.filter(p=>p.searchText.includes(query.value.trim().toLocaleLowerCase()))})).filter(group=>group.pages.length))
 const adjacent=computed(()=>[model.value?.pages[index.value-1],model.value?.pages[index.value+1]])
-let sequence=0, ready=false, controller, previous
+let sequence=0, controller, previous
 watchEffect(()=>{document.title=`${current.value?.title||t('文档','Documentation')} · ${brand.value}`})
 watch(open,show=>document.body.classList.toggle('sidebar-open',show))
 function track(){
@@ -40,7 +40,6 @@ async function load(){
   try{
     const config=await fetch('./config.json',{signal,credentials:'omit',redirect:'error'}).then(r=>r.json())
     if(request!==sequence)return
-    if(!ready){defaults(config.language);ready=true}
     brand.value=config.name
     const headers={}
     if(config.restricted && siteToken())headers.Authorization='Bearer '+siteToken()
@@ -60,9 +59,9 @@ async function load(){
     if(request!==sequence)return
     model.value=undefined
     error.value=({401:t('请登录 Sub2API 后重新打开文档。','Sign in to Sub2API and reopen the documentation.'),403:t('当前访问已受限。','Access denied.'),503:t('文档暂时不可用。','Documentation is temporarily unavailable.')})[e.message]||t('文档加载失败，请稍后重试。','Could not load the document. Please try again.')
-  }finally{if(request===sequence){busy.value=false;ready=true}}
+  }finally{if(request===sequence)busy.value=false}
 }
-watch(lang,()=>{if(ready)void load()},{flush:'sync'})
+watch(lang,load,{flush:'sync'})
 function onKey(e){
   if(e.key==='Escape') open.value=false
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
@@ -85,8 +84,6 @@ onUnmounted(()=>{
 <template>
   <header id="main-header" v-if="!embedded"><div>
     <a class="brand" href="./"><img src="./logo.svg" alt="" width="34" height="34">{{brand}}</a>
-    <button :title="t('切换至英文','Switch to Chinese')" @click="lang=lang==='zh'?'en':'zh'"><Languages :size="17"/>{{t('EN','中文')}}</button>
-    <button :title="t('切换主题','Change theme')" @click="mode=dark?'light':'dark'"><Sun v-if="dark" :size="18"/><Moon v-else :size="18"/></button>
     <a class="login" target="_top" :href="signedIn?'/dashboard':'/login?redirect='+encodeURIComponent('/docs/')">{{signedIn?t('回到控制台','Dashboard'):t('登录','Sign in')}}</a>
   </div></header>
   <div id="doc-content" :aria-busy="busy">

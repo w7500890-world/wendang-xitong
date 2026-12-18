@@ -23,8 +23,7 @@ async function save(){
 </script>
 <template>
   <el-form v-if="settings" :model="settings" class="settings" label-position="top" @submit.prevent="save">
-    <el-form-item label="站点名称"><el-input v-model="settings.name" maxlength="50"/></el-form-item>
-    <el-form-item label="默认语言"><el-segmented v-model="settings.language" :options="[{label:'简体中文',value:'zh'},{label:'English',value:'en'}]"/></el-form-item>
+    <el-form-item label="独立文档页名称（页头与标签页）"><el-input v-model="settings.name" maxlength="50"/></el-form-item>
     <el-form-item label="管理入口"><el-input v-model.trim="settings.slug" maxlength="40"/></el-form-item>
     <el-form-item label="访问与操作日志保留天数"><el-input-number v-model="settings.retention" :min="1" :max="90" :precision="0"/></el-form-item>
     <el-form-item label="开放文档访问"><el-switch v-model="settings.online"/></el-form-item>

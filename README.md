@@ -34,6 +34,7 @@ curl -fsS http://127.0.0.1:8088/docs/healthz
 | `DOCS_ADMIN` | 独立管理账号，2 至 64 位，允许字母、数字、`_ . @ -` |
 | `DOCS_PASSWORD` | 至少 16 位，建议使用随机生成值；不得复用主站密码 |
 | `DOCS_PORT` | 本机监听端口，默认 `8088` |
+| `DOCS_NETWORK` / `DOCS_NETWORK_EXTERNAL` | 默认由 Compose 创建独立网络。接入已有 Docker 网关时，分别填共享应用网络的名称和 `true` |
 | `DOCS_REVISION` | 构建时写入的完整 Git 提交号，初始化时自动生成 |
 | `SUB2API_API_BASE` | 可选，容器能访问的可信 API 根地址，例如 `https://example.com/api/v1`，不含 `/auth/me` |
 | `TRUSTED_PROXY` | 可选，直连应用的可信代理单个 IP；留空忽略用户传来的 IP 头 |
@@ -45,9 +46,20 @@ curl -fsS http://127.0.0.1:8088/docs/healthz
 
 1. 在主站 HTTPS `server` 内引入 [Nginx 片段](deploy/nginx.conf)，按实际情况调整端口。先备份主站配置，执行 `nginx -t`，验证无误后 `nginx -s reload`。不能把整个仓库设置为静态站点目录。示例保留 `/docs/` 前缀，应用也兼容剥离前缀的反代。
 2. 若 Nginx 在容器内，`127.0.0.1` 指向 Nginx 自身。让它与 docs 加入同一受控网络，将上游地址替换为 `http://docs:8080`，并在容器变更 IP 后刷新解析。反向代理应保留外部 Host 和端口、覆盖客户端 IP、只传文档会话 Cookie。检查上层 CDN、负载均衡和日志系统，避免记录含 Token 的查询参数。
-3. 打开 `https://你的域名/docs/` 和 `/docs/admin/`。在 Sub2API 自定义菜单中将阅读地址设置为该同源 URL。支持 `theme=light|dark|system`、`lang=zh|en` 和 `ui_mode=embedded`。嵌入时隐藏重复的页头和开关，监听同源父页面深色类、语言属性及 `theme`、`sub2api_locale` 存储变化。禁止第三方跨域嵌入。
+3. 通过主站检查 `/docs/healthz` 返回 `{"ok":true}`，再打开 `/docs/` 和 `/docs/admin/`。在 Sub2API 自定义菜单填写完整同源地址，如 `https://你的域名/docs/`，不用手动拼接 Token 或显示参数。协议、主机和端口必须全部一致，不要用 `8088` 嵌入其他端口的主站。保留 `SAMEORIGIN` 与 `frame-ancestors 'self'`。
 4. 默认允许匿名阅读。需要限制时，先配置 `SUB2API_API_BASE` 并重建容器，再在后台开启「仅限 Sub2API 登录用户」。读取正文时服务端用 Bearer Token 请求固定上游的 `/auth/me`，不信任 URL 的 `user_id`、`src_host`。未登录或失效返回 401，黑名单返回 403，停用或验证服务故障返回 503。上游应为 HTTPS 或隔离内网地址。独立阅读页的主站登录及控制台链接需要同域 Sub2API。
 5. 检查「访问记录」中的来源 IP。使用代理时 `TRUSTED_PROXY` 应为应用实际看到的代理地址（Docker 映射后可能是网关）。只有该地址能提供 `X-Docs-Client-IP`。代理必须覆盖这个头并禁止绕过代理直连。未正确配置前不要封禁共用代理地址。
+
+使用工单系统的完整编排时，先启动主站。新版 `deploy/stack.conf` 已预留 `/docs/`，网关容器按需解析 `docs:8080`。旧网关需先更新该文件，验证 `nginx -t` 后再重载。在文档 `.env` 中按实际部署设置以下值，执行 `docker compose up -d --build --wait docs`。不要加入数据库网络。
+
+```dotenv
+DOCS_NETWORK=tickets-live_internal
+DOCS_NETWORK_EXTERNAL=true
+TRUSTED_PROXY=172.30.211.30
+SUB2API_API_BASE=http://sub2api:8080/api/v1
+```
+
+**阅读方式**：语言和主题取自 Sub2API 传入的 `lang`、`theme`、同源父页及 `sub2api_locale`、`theme` 存储，跟随主站切换，无独立开关。没有主站偏好时使用中文和系统配色。实际 iframe 隐藏页头并保留原布局；新窗口即使带 `ui_mode=embedded` 也显示完整的独立页头。后台「独立文档页名称」只控制该页头和文档标签页标题，不修改主站菜单、正文或语言。旧版 `settings.json` 的 `language` 会被忽略，下次正常保存设置时移除。
 
 ## 日常运营
 

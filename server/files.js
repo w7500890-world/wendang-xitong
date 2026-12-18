@@ -56,22 +56,24 @@ export function parseTarget(input){
 export function store(content,data,upstream){
   const history=join(data,'history'), configFile=join(data,'settings.json'), rulesFile=join(data,'rules.json')
   mkdirSync(history,{recursive:true,mode:0o700})
-  const settings=readJson(configFile,{name:'灵VAI',language:'zh',slug:'admin',online:true,restricted:false,retention:30})
+  const settings=readJson(configFile,{name:'灵VAI',slug:'admin',online:true,restricted:false,retention:30})
+  // Ignore the legacy override without rewriting the administrator's file on startup.
+  delete settings.language
   const rules=readJson(rulesFile,[])
   const matchers=new Map(rules.filter(x=>x.type==='ip').map(x=>[x.id,parseTarget(x.target)]))
   const alive=r=>!r.until||r.until>Date.now()
   const denied=(type,value)=>rules.some(r=>r.type===type && alive(r) && (type==='ip'?matchers.get(r.id).matches(value):r.target===value))
   const snapshot=()=>({...settings,configured:!!upstream,revision:digest(JSON.stringify(settings))})
   function saveSettings(input){
-    const {name,language,slug,online,restricted,retention,revision}=input
+    const {name,slug,online,restricted,retention,revision}=input
     check(snapshot().revision===revision,'设置已被其他管理员更改，请刷新后再试',409)
-    check(typeof name==='string' && name.trim() && name.length<=50 && langs.includes(language),'请填写站点名称和语言')
+    check(typeof name==='string' && name.trim() && name.length<=50,'请填写独立文档页名称')
     check(typeof slug==='string' && /^[a-z][a-z0-9_-]{2,39}$/.test(slug) && !['docs','assets','api','healthz'].includes(slug),'入口须以小写字母开头，长度 3 至 40 位，不得使用保留字')
     check(Number.isInteger(retention) && retention>=1 && retention<=90,'日志保留期为 1 至 90 天')
     check(typeof online==='boolean' && typeof restricted==='boolean')
     check(!restricted||upstream,'请先配置 SUB2API_API_BASE')
     check(restricted||!rules.some(r=>r.type==='user'&&alive(r)),'请先移除生效中的用户黑名单，防止匿名绕过')
-    const next={name:name.trim(),language,slug,online,restricted,retention}
+    const next={name:name.trim(),slug,online,restricted,retention}
     writeJson(configFile,next);Object.assign(settings,next);return snapshot()
   }
   function changeRule(input){

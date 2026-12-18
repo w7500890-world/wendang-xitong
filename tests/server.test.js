@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { fixture, listen } from './fixture.js'
-import { normalizeIP, parseTarget } from '../server/files.js'
+import { normalizeIP, parseTarget, store } from '../server/files.js'
 import { updates } from '../server/updates.js'
 
 test('admin APIs require a valid session, same-origin requests and password for changes',async t=>{
@@ -91,12 +91,30 @@ test('user rules require an active profile from the configured upstream, never U
   const log=readFileSync(join(data,'records.ndjson'),'utf8')
   for(const secret of [password,'valid-test','ignore-this'])assert.ok(!log.includes(secret))
 })
+test('reader language is not a setting; legacy files keep other fields until the next save',async t=>{
+  const {url,api,login,settings,data,content}=await fixture(t);await login()
+  assert.equal('language' in (await api('settings')).body,false)
+  const result=await settings({name:'Help',language:'en',retention:17})
+  assert.equal(result.status,200)
+  assert.equal('language' in result.body,false)
+  assert.deepEqual(await (await fetch(url+'/docs/config.json')).json(),{name:'Help',restricted:false})
+  const path=join(data,'settings.json')
+  const saved=JSON.parse(readFileSync(path,'utf8'))
+  assert.equal('language' in saved,false)
+  const legacy=JSON.stringify({...saved,language:'en'})
+  writeFileSync(path,legacy)
+  const reopened=store(content,data,null)
+  assert.deepEqual(reopened.snapshot(),result.body)
+  assert.equal(readFileSync(path,'utf8'),legacy)
+  reopened.saveSettings({...reopened.snapshot(),online:false})
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')),{...saved,online:false})
+})
 test('entry changes revoke all sessions; reserved routes and stale settings are rejected',async t=>{
   const {url,api,password,login,settings,cookie}=await fixture(t);await login()
   const old=cookie(),config=(await api('settings')).body
   assert.equal((await settings({slug:'assets'})).status,400)
   assert.equal((await settings({restricted:true})).status,400)
-  assert.equal((await settings({language:'en'})).status,200)
+  assert.equal((await settings({name:'Documentation'})).status,200)
   assert.equal((await api('settings',{...config,password})).status,409)
   assert.equal((await settings({slug:'new-admin'})).status,200)
   assert.equal((await api('session')).status,404)

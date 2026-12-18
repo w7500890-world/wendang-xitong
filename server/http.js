@@ -56,7 +56,7 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
       res.writeHead(308,{Location:'./'+path.slice(1)+'/'+new URL(req.url,'http://localhost').search});return res.end()
     }
     if(get && path==='/healthz'){check(health(),'检查失败',503);return json({ok:true})}
-    if(get && path==='/config.json')return json({name:settings.name,language:settings.language,restricted:settings.restricted})
+    if(get && path==='/config.json')return json({name:settings.name,restricted:settings.restricted})
     if(get && /^\/(zh|en)\.md$/.test(path)){
       const lang=path.slice(1,3)
       let user='',status=200

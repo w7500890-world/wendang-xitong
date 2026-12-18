@@ -22,3 +22,8 @@ services:
       DOCS_PASSWORD: ${DOCS_PASSWORD:?Run npm run setup first}
       SUB2API_API_BASE: ${SUB2API_API_BASE:-}
       TRUSTED_PROXY: ${TRUSTED_PROXY:-}
+
+networks:
+  default:
+    name: ${DOCS_NETWORK:-${COMPOSE_PROJECT_NAME}_default}
+    external: ${DOCS_NETWORK_EXTERNAL:-false}
