@@ -25,7 +25,6 @@ const remember=ref(false)
 const dark=ref((localStorage.getItem('docs_console_theme')||localStorage.getItem('theme'))==='dark')
 watchEffect(()=>{
   document.documentElement.classList.toggle('dark',dark.value)
-  document.title=(account.value?active.value[1]:'管理登录')+' · 文档系统'
 })
 function toggle(){dark.value=!dark.value;localStorage.setItem('docs_console_theme',dark.value?'dark':'light')}
 async function discard(){
@@ -102,7 +101,7 @@ onUnmounted(()=>{stop?.();layout?.disconnect();narrow.removeEventListener('chang
           <el-checkbox v-model="remember" :disabled="busy" aria-describedby="device-term">记住密码</el-checkbox>
           <small id="device-term">在此设备上保持登录 30 天</small>
         </div>
-        <el-alert v-if="loginError" type="error" :title="loginError" :closable="false"/>
+        <el-alert v-if="loginError" type="error" show-icon :title="loginError" :closable="false"/>
         <el-button native-type="submit" type="primary" :loading="busy" :disabled="!username.trim()||!password">登录</el-button>
       </el-form>
     </main>

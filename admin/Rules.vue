@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElSelect, ElOption, ElTable, ElTableColumn, ElDatePicker, ElPagination, ElDialog } from 'element-plus'
+import { ElSelect, ElOption, ElTable, ElTableColumn, ElDatePicker, ElPagination, ElDialog } from 'element-plus'
+import { notify } from './feedback.js'
 import { Plus } from '@element-plus/icons-vue'
 import { api, failure, confirmWrite, when } from './api.js'
 const list=ref([]),restricted=ref(false),query=ref(''),draft=ref(),num=ref(1)
@@ -13,7 +14,7 @@ async function change(rule){
     const remove=!!rule.id
     const payload=remove?{remove:rule.id}:{...rule,until:rule.until?.getTime()||0}
     await confirmWrite('rules',payload,(remove?'解除限制：':'限制访问：')+rule.target)
-    draft.value=null;ElMessage.success({message:'黑名单已更新',grouping:true,duration:1600});await load()
+    draft.value=null;notify('黑名单已更新','success');await load()
   }catch(e){failure(e)}
 }
 onMounted(load)

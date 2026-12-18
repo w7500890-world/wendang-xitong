@@ -18,18 +18,27 @@ function verify(valid){if(!valid)throw Error('检查未通过')}
 
 function backup(job){
   mkdirSync('.data/backups',{recursive:true,mode:0o700})
-  const target=`.data/backups/${job}.tgz`
-  const fd=openSync(target+'.partial','wx',0o600)
-  try{
-    run('docker',[...inside,'tar','--exclude=data/update.json*','--exclude=data/.agent','--exclude=*.tmp','-czf','-','-C','/',
-      'content/zh.md','content/en.md','data'],{stdio:['ignore',fd,'pipe'],timeout:300000})
-    fsyncSync(fd)
-  }finally{closeSync(fd)}
-  renameSync(target+'.partial',target)
+  const base=`.data/backups/${job}`
+  const pg=[...compose,'exec','-T','docs-postgres']
+  function save(ext,create,validate){
+    const path=base+ext+'.partial'
+    const fd=openSync(path,'wx',0o600)
+    try{
+      run('docker',create,{stdio:['ignore',fd,'pipe'],timeout:300000})
+      fsyncSync(fd)
+    }finally{closeSync(fd)}
+    const input=openSync(path,'r')
+    try{run('docker',validate,{stdio:[input,'ignore','pipe'],timeout:300000})}
+    finally{closeSync(input)}
+  }
+  save('.tgz',[...inside,'tar','--exclude=*.tmp','-czf','-','-C','/','content/zh.md','content/en.md','data/history'],
+    [...inside,'tar','-tzf','-'])
+  save('.dump',[...pg,'pg_dump','-U','docs_app','-d','docs','-Fc'],[...pg,'pg_restore','--file=/dev/null'])
+  for(const ext of ['.dump','.tgz'])renameSync(base+ext+'.partial',base+ext)
 }
 function build(commit,tag){
   // Changes to the build context, host scripts or deployment policy require manual review.
-  git('diff','--quiet','--exit-code','HEAD',commit,'--','Dockerfile','.dockerignore','.gitattributes','docker-compose.yml','scripts/updater.js')
+  git('diff','--quiet','--exit-code','HEAD',commit,'--','Dockerfile','.dockerignore','.gitattributes','docker-compose.yml','scripts/updater.js','deploy/init-postgres.sql')
   const input=run('git',['archive','--format=tar',commit,'Dockerfile','.dockerignore','package.json','package-lock.json','vite.config.js',
     'admin','reader','shared','server','tests'],{maxBuffer:64*1024*1024})
   run('docker',['build','--build-arg','VERIFY_UPDATE=1','--build-arg',`DOCS_REVISION=${commit}`,'-t',tag,'-'],

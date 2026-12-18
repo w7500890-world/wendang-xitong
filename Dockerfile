@@ -1,3 +1,8 @@
+FROM node:24-bookworm-slim AS dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit
+
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -17,6 +22,7 @@ WORKDIR /app
 ARG DOCS_REVISION
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 CONTENT_DIR=/content DATA_DIR=/data DOCS_REVISION=$DOCS_REVISION
 COPY --from=build /app/package.json ./
+COPY --from=dependencies /app/node_modules/ node_modules/
 COPY --from=build /app/server/ server/
 COPY --from=build /app/dist/ dist/
 USER node

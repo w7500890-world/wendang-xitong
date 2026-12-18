@@ -24,7 +24,14 @@ svg {flex:none}
 #main-header .login:hover {--shadow:rgb(20 184 166 / 30%);background:linear-gradient(to right,#0d9488,#0f766e);box-shadow:0 10px 15px -3px var(--shadow),0 4px 6px -4px var(--shadow)}
 .dark #main-header .login {--shadow:rgb(20 184 166 / 20%)}
 #main-header .login:active {transform:scale(.98)}
-.loading,.load-error {margin:28px auto;max-width:650px}
+.loading {display:grid;place-items:center;height:100%}
+.loading .spinner {
+  width:32px;height:32px;border:2px solid #14b8a6;border-top-color:transparent;border-radius:50%;
+  animation:docs-spin 1s linear infinite
+}
+@keyframes docs-spin {to {transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.loading .spinner {animation:none}}
+.load-error {margin:28px auto;max-width:650px}
 .load-error button {margin-left:10px}
 .docs-main {position:relative}
 .right-toc a {overflow-wrap:anywhere}

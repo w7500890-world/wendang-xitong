@@ -15,7 +15,7 @@ const view=computed(()=>current.value && model.value.render(current.value))
 const groups=computed(()=>model.value?.categories.map(group=>({...group,pages:group.pages.filter(p=>p.searchText.includes(query.value.trim().toLocaleLowerCase()))})).filter(group=>group.pages.length))
 const adjacent=computed(()=>[model.value?.pages[index.value-1],model.value?.pages[index.value+1]])
 let sequence=0, controller, previous, anchorTop
-watchEffect(()=>{document.title=`${current.value?.title||t('文档','Documentation')} · ${brand.value}`})
+watchEffect(()=>{document.title=`${t('文档','Documentation')} - ${brand.value}`})
 watch(open,show=>document.body.classList.toggle('sidebar-open',show))
 function track(){
   if(!scroller.value||!article.value)return
@@ -132,7 +132,9 @@ onUnmounted(()=>{
   </div></header>
   <div id="doc-content" :aria-busy="busy">
     <div v-if="error" class="load-error" role="alert">{{error}}<button @click="load"><RotateCw :size="14"/>{{t('重试','Retry')}}</button></div>
-    <div v-else-if="!current" class="loading" role="status">{{t('正在加载文档…','Loading documentation…')}}</div>
+    <div v-else-if="!current" class="loading">
+      <div class="spinner" role="status" :aria-label="t('正在加载文档','Loading documentation')"></div>
+    </div>
     <div v-else class="docs-shell">
       <aside class="docs-sidebar" :aria-label="t('文档导航','Documentation navigation')">
         <button class="sidebar-close" :aria-label="t('关闭导航','Close menu')" @click="open=false"><X :size="17"/></button>

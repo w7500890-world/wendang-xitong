@@ -1,7 +1,26 @@
 name: sub2api-docs
 
 services:
+  docs-postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: docs
+      POSTGRES_PASSWORD: ${DOCS_PG_ROOT_PASSWORD:?}
+      APP_PASSWORD: ${DOCS_PG_PASSWORD:?}
+    volumes:
+      - docs-pg:/var/lib/postgresql
+      - ./deploy/init-postgres.sql:/docker-entrypoint-initdb.d/10-app.sql:ro
+    networks: [docs-db]
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD="$$APP_PASSWORD" psql -h 127.0.0.1 -U docs_app -d docs -c "SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 4s
+      retries: 20
   docs:
+    depends_on:
+      docs-postgres: {condition: service_healthy}
+    networks: [default, docs-db]
     build:
       context: .
       args:
@@ -20,10 +39,19 @@ services:
       TZ: Asia/Shanghai
       DOCS_ADMIN: ${DOCS_ADMIN:?Run npm run setup first}
       DOCS_PASSWORD: ${DOCS_PASSWORD:?Run npm run setup first}
+      DOCS_ADMIN_PATH: ${DOCS_ADMIN_PATH:?}
+      PGHOST: docs-postgres
+      PGDATABASE: docs
+      PGUSER: docs_app
+      PGPASSWORD: ${DOCS_PG_PASSWORD:?}
       SUB2API_API_BASE: ${SUB2API_API_BASE:-}
       TRUSTED_PROXY: ${TRUSTED_PROXY:-}
 
 networks:
+  docs-db: {internal: true}
   default:
     name: ${DOCS_NETWORK:-${COMPOSE_PROJECT_NAME}_default}
     external: ${DOCS_NETWORK_EXTERNAL:-false}
+
+volumes:
+  docs-pg:

@@ -54,9 +54,7 @@ small,.username{color:var(--muted);font-size:13px}
 .settings{max-width:520px}
 .settings .el-form-item{margin-bottom:20px}
 .settings small{margin-left:12px}
-.update dl{display:grid;grid-template-columns:80px 1fr;gap:18px 8px;border-block:1px solid var(--el-border-color-light);padding:20px 0;margin-bottom:24px}
-.update dt{color:var(--muted)}
-.update dd{margin:0;overflow-wrap:anywhere}
+.updates{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);max-width:680px;overflow-wrap:anywhere;padding-block:12px}
 .content-page{min-height:260px}
 .editor-actions{justify-content:start;gap:8px}
 .editor-actions small{margin-right:auto}
@@ -90,5 +88,4 @@ small,.username{color:var(--muted);font-size:13px}
   .editor-actions .el-tag{margin-right:auto}
   .el-pagination{justify-content:center}
   .el-pagination .el-pagination__total{width:100%;justify-content:center}
-  .update dl{grid-template-columns:70px minmax(0,1fr)}
 }

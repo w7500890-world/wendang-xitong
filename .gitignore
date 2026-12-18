@@ -7,6 +7,9 @@ dist/
 *.log
 *.zip
 *.bak
+*.dump
+*.tgz
+*.partial
 *.tmp
 *.pem
 *.key

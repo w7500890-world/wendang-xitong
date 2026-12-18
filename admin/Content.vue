@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch, onUnmounted } from 'vue'
-import { ElMessage, ElMessageBox, ElTable, ElTableColumn, ElDialog } from 'element-plus'
+import { ElMessageBox, ElTable, ElTableColumn, ElDialog } from 'element-plus'
+import { notify } from './feedback.js'
 import { Download, Upload, Edit, Check, RefreshLeft } from '@element-plus/icons-vue'
 import { api, bytes, confirmWrite, download, failure, when } from './api.js'
 import Preview from './Preview.vue'
@@ -26,7 +27,7 @@ async function save(){
   loading.value=true
   try{
     file.value=await confirmWrite('documents/'+page,{text:text.value,revision:file.value.revision},`发布 ${page}.md`)
-    text.value=file.value.text;ElMessage.success('已发布 '+page+'.md')
+    text.value=file.value.text;notify('已发布 '+page+'.md','success')
   }catch(e){failure(e)}finally{loading.value=false}
 }
 async function upload(e){
@@ -51,7 +52,7 @@ async function restore(row){
   try{
     const revision=files.value.find(f=>f.lang===row.lang).revision
     await confirmWrite('documents/'+row.lang,{restore:row.id,revision},`将 ${row.lang}.md 恢复到 ${when(row.at)}`)
-    selected.value=null;ElMessage.success('历史版本已恢复');await load()
+    selected.value=null;notify('历史版本已恢复','success');await load()
   }catch(e){failure(e)}
 }
 function shortcut(e){if(page!=='data'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();void save()}}

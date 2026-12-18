@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { fixture, identities, listen } from './fixture.js'
 import { adminAuth } from '../server/auth.js'
-import { normalizeIP, parseTarget, store } from '../server/files.js'
+import { normalizeIP, parseTarget } from '../server/files.js'
 import { updates } from '../server/updates.js'
 
-test('admin APIs require a valid session, same-origin requests and password for changes',async t=>{
+test('admin APIs require a valid session, same-origin requests and no password after login',async t=>{
   const {api,login,password,account,url}=await fixture(t)
   for(const path of ['data','settings','reports','records','documents/en','rules','session','update'])assert.equal((await api(path)).status,401)
   assert.equal((await api('login',{account,password},{origin:'https://other.invalid'})).status,403)
@@ -16,34 +16,34 @@ test('admin APIs require a valid session, same-origin requests and password for 
   const signed=await login();assert.equal(signed.status,200)
   assert.match(signed.headers.get('set-cookie'),/HttpOnly; SameSite=Strict/)
   assert.doesNotMatch(signed.headers.get('set-cookie'),/Max-Age|Expires/i)
-  for(const path of ['documents/zh','settings','rules','update'])assert.equal((await api(path,{password:'incorrect',action:'install'})).status,403)
+  for(const path of ['documents/zh','settings','rules','update'])assert.equal((await api(path,{action:'install'},{origin:'https://other.invalid'})).status,403)
   assert.equal((await api('logout',{})).status,200)
   assert.equal((await api('session')).status,401)
   for(const path of ['/.env','/docs/md.md','/docs/.data/runtime/settings.json','/docs/records.ndjson','/docs/admin/api/../history/old.md'])assert.equal((await fetch(url+path)).status,404)
 })
 test('remembered login survives a restart, is bound to credentials and entry, and is revocable',async t=>{
-  const {api,account,password,cookie,data,url}=await fixture(t)
+  const {api,account,password,cookie,db,url}=await fixture(t)
   const saved=await api('login',{account,password,remember:true},{origin:url.replace('http:','https:'),'x-forwarded-proto':'https'})
   assert.equal(saved.status,200)
   assert.match(saved.headers.get('set-cookie'),/HttpOnly; SameSite=Strict; Secure; Max-Age=2592000/)
   const original=cookie(),req={headers:{cookie:original}}
-  const restored=(secret=password,slug='admin')=>adminAuth(account,secret,'',data,()=>slug).valid(req)
-  assert.ok(restored())
-  assert.ok(!restored(password+'x'))
-  assert.ok(!restored(password,'other'))
-  for(const path of ['devices.json','records.ndjson']){
-    const text=readFileSync(join(data,path),'utf8')
+  const restored=(secret=password,slug='admin')=>adminAuth(account,secret,'',db,slug).valid(req)
+  assert.ok(await restored())
+  assert.ok(!await restored(password+'x'))
+  assert.ok(!await restored(password,'other'))
+  for(const table of ['docs_devices','docs_records']){
+    const text=JSON.stringify(await db.rows('SELECT * FROM '+table))
     for(const secret of [original.split('=')[1],password])assert.ok(!text.includes(secret))
   }
-  assert.equal((await api('documents/zh',{password:'incorrect'})).status,403)
+  assert.equal((await api('documents/zh',{})).status,400)
   const logout=await api('logout',{})
   assert.equal(logout.status,200)
   assert.match(logout.headers.get('set-cookie'),/Max-Age=0/)
-  assert.ok(!restored())
+  assert.ok(!await restored())
   assert.equal((await api('session',undefined,{cookie:original})).status,401)
 })
 test('menu and direct login share a verified device, not the URL identity or a different host account',async t=>{
-  const {api,account,password,cookie,data,url}=await fixture(t,{base:await identities(t)})
+  const {api,account,password,cookie,db,url}=await fixture(t,{base:await identities(t)})
   const direct={authorization:'Bearer alice'},menu={...direct,'x-docs-embedded':'1'}
   const redir=await fetch(url+'/docs/admin?token=secret&src_url=private&lang=en',{redirect:'manual'})
   assert.equal(redir.headers.get('location'),'./admin/?lang=en')
@@ -60,17 +60,17 @@ test('menu and direct login share a verified device, not the URL identity or a d
     }
     assert.equal((await api('logout',{},to)).status,200)
     assert.equal((await api('session',undefined,{...from,cookie:saved})).status,401)
-    for(const file of ['devices.json','records.ndjson'])assert.doesNotMatch(readFileSync(join(data,file),'utf8'),/alice|Bearer|invalid/)
+    for(const table of ['docs_devices','docs_records'])assert.doesNotMatch(JSON.stringify(await db.rows('SELECT * FROM '+table)),/alice|Bearer|invalid/)
   }
 })
 test('only explicit opt-in lasts 30 days and a new login replaces the prior device',async t=>{
-  t.mock.timers.enable({apis:['Date'],now:Date.now()})
-  const {api,account,password,cookie,settings,data}=await fixture(t)
+  let now=Date.now()
+  const {api,account,password,cookie,settings,db}=await fixture(t,{clock:()=>now})
   const signIn=remember=>api('login',{account,password,remember})
   const check=async value=>(await api('session',undefined,{cookie:value})).status
   const short=await signIn('true')
   assert.doesNotMatch(short.headers.get('set-cookie'),/Max-Age/)
-  t.mock.timers.tick(8*3600000)
+  now+=9*3600000
   assert.equal(await check(cookie()),401)
   await signIn(true)
   const original=cookie()
@@ -78,13 +78,13 @@ test('only explicit opt-in lasts 30 days and a new login replaces the prior devi
   assert.equal(await check(original),401)
   await signIn(true)
   const device=cookie()
-  t.mock.timers.tick(30*86400000-1)
+  now+=30*86400000-1
   assert.equal(await check(device),200)
-  t.mock.timers.tick(1)
+  now++
   assert.equal(await check(device),401)
   await signIn(true)
-  assert.equal((await settings({slug:'new-admin'})).status,200)
-  assert.deepEqual(JSON.parse(readFileSync(join(data,'devices.json'),'utf8')),[])
+  assert.equal((await settings({slug:'new-admin'})).status,400)
+  assert.equal((await db.rows('SELECT * FROM docs_devices')).length,1)
 })
 test('login throttling ignores forged forwarding headers',async t=>{
   const {api,login}=await fixture(t)
@@ -94,7 +94,7 @@ test('login throttling ignores forged forwarding headers',async t=>{
 test('Markdown changes are atomic, isolated, conflict-aware and restorable',async t=>{
   const {api,login,password,content,url}=await fixture(t);await login()
   const {text,revision}=(await api('documents/zh')).body
-  const next={password,revision,text:'## 新文档\n\n2026'}
+  const next={revision,text:'## 新文档\n\n2026'}
   const saved=await api('documents/zh',next);assert.equal(saved.status,200)
   assert.equal(readFileSync(join(content,'zh.md'),'utf8'),next.text)
   assert.equal(await (await fetch(url+'/docs/zh.md')).text(),next.text)
@@ -105,7 +105,7 @@ test('Markdown changes are atomic, isolated, conflict-aware and restorable',asyn
   assert.equal((await api('documents/en?id='+id)).status,404)
   assert.equal((await api('documents/zh?id=../en.md')).status,404)
   assert.equal((await api('documents/zh?id='+id)).body.text,text)
-  const restored=await api('documents/zh',{restore:id,revision:saved.body.revision,password})
+  const restored=await api('documents/zh',{restore:id,revision:saved.body.revision})
   assert.equal(restored.body.text,text)
   writeFileSync(join(content,'zh.md'),'external')
   assert.equal((await api('documents/zh',next)).status,409)
@@ -122,7 +122,7 @@ test('IPv4, mapped addresses, IPv6 and invalid masks',()=>{
 })
 test('IP restrictions apply to direct reads; reports retain actual rejection status',async t=>{
   const {api,login,url,password,settings}=await fixture(t,{proxy:'127.0.0.1'});await login()
-  const rule={type:'ip',target:'192.0.2.0/24',reason:'test',until:0,password}
+  const rule={type:'ip',target:'192.0.2.0/24',reason:'test',until:0}
   assert.equal((await api('rules',rule)).status,200)
   assert.equal((await api('rules',rule)).status,409)
   const opt={headers:{'X-Docs-Client-IP':'192.0.2.7'}}
@@ -130,7 +130,7 @@ test('IP restrictions apply to direct reads; reports retain actual rejection sta
   assert.equal((await fetch(url+'/en.md',{...opt,method:'HEAD'})).status,403)
   assert.equal((await fetch(url+'/en.md')).status,200)
   const id=(await api('rules')).body.items[0].id
-  await api('rules',{remove:id,password})
+  await api('rules',{remove:id})
   assert.equal((await fetch(url+'/zh.md',opt)).status,200)
   assert.equal((await settings({online:false})).status,200)
   assert.equal((await fetch(url+'/zh.md')).status,503)
@@ -144,8 +144,8 @@ test('user rules require an active profile from the configured upstream, never U
     if(req.url!=='/api/v1/auth/me'||req.headers.authorization!=='Bearer valid-test')res.writeHead(401)
     res.end(JSON.stringify({code:0,data:{id:7,status:'active'}}))
   }))
-  const {url,api,password,login,settings,data}=await fixture(t,{base:base+'/api/v1'});await login()
-  const rule={type:'user',target:'7',reason:'test',until:0,password}
+  const {url,api,password,login,settings,db}=await fixture(t,{base:base+'/api/v1'});await login()
+  const rule={type:'user',target:'7',reason:'test',until:0}
   assert.equal((await api('rules',rule)).status,400)
   assert.equal((await settings({restricted:true})).status,200)
   const read=token=>fetch(url+'/docs/en.md?user_id=5&token=ignore-this',{headers:{authorization:'Bearer '+token}})
@@ -155,56 +155,53 @@ test('user rules require an active profile from the configured upstream, never U
   assert.equal((await read('valid-test')).status,403)
   assert.equal((await settings({restricted:false})).status,400)
   assert.equal((await api('records?status=401')).body.total,1)
-  const log=readFileSync(join(data,'records.ndjson'),'utf8')
+  const log=JSON.stringify(await db.rows('SELECT * FROM docs_records'))
   for(const secret of [password,'valid-test','ignore-this'])assert.ok(!log.includes(secret))
 })
-test('reader language is not a setting; legacy files keep other fields until the next save',async t=>{
-  const {url,api,login,settings,data,content}=await fixture(t);await login()
-  assert.equal('language' in (await api('settings')).body,false)
-  const result=await settings({name:'Help',language:'en',retention:17})
-  assert.equal(result.status,200)
-  assert.equal('language' in result.body,false)
-  assert.deepEqual(await (await fetch(url+'/docs/config.json')).json(),{name:'Help',restricted:false})
-  const path=join(data,'settings.json')
-  const saved=JSON.parse(readFileSync(path,'utf8'))
-  assert.equal('language' in saved,false)
-  const legacy=JSON.stringify({...saved,language:'en'})
-  writeFileSync(path,legacy)
-  const reopened=store(content,data,null)
-  assert.deepEqual(reopened.snapshot(),result.body)
-  assert.equal(readFileSync(path,'utf8'),legacy)
-  reopened.saveSettings({...reopened.snapshot(),online:false})
-  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')),{...saved,online:false})
+test('a truncated legacy log fails closed without printing the bad record',async t=>{
+  await assert.rejects(fixture(t,{seed(dir){
+    writeFileSync(join(dir,'records.ndjson'),'{"kind":"access","at":1}\n{"kind":"audit","event":"private')
+  }}),error=>error.message.includes('第 2 行')&&!error.message.includes('private'))
 })
-test('entry changes revoke all sessions; reserved routes and stale settings are rejected',async t=>{
-  const {url,api,password,login,settings,cookie}=await fixture(t);await login()
-  const old=cookie(),config=(await api('settings')).body
-  assert.equal((await settings({slug:'assets'})).status,400)
+test('legacy settings, rules and records migrate once; paths and languages never migrate',async t=>{
+  const {api,login,settings,data,db,url}=await fixture(t,{slug:'admin-private',seed(dir){
+    writeFileSync(join(dir,'settings.json'),JSON.stringify({name:'Help',retention:17,online:true,restricted:false,slug:'old',language:'en'}))
+    writeFileSync(join(dir,'rules.json'),JSON.stringify([{id:'00000000-0000-0000-0000-000000000123',target:'192.0.2.1',type:'ip',until:0,at:1}]))
+    writeFileSync(join(dir,'records.ndjson'),JSON.stringify({at:Date.now(),kind:'access',ip:'192.0.2.2',status:200,lang:'zh'}))
+  }})
+  await login()
+  const config=(await api('settings')).body
+  assert.equal(config.name,'Help');assert.equal('language' in config||'slug' in config,false)
+  assert.equal((await api('rules')).body.items.length,1)
+  assert.equal((await api('records')).body.total,1)
+  assert.equal((await settings({slug:'new-admin'})).status,400)
   assert.equal((await settings({restricted:true})).status,400)
   assert.equal((await settings({name:'Documentation'})).status,200)
-  assert.equal((await api('settings',{...config,password})).status,409)
-  assert.equal((await settings({slug:'new-admin'})).status,200)
-  assert.equal((await api('session')).status,404)
-  assert.equal((await fetch(url+'/docs/new-admin/api/session',{headers:{cookie:old,'X-Docs-Request':'1'}})).status,401)
-  const redirect=await fetch(url+'/docs/new-admin',{redirect:'manual'})
-  assert.equal(new URL(redirect.headers.get('location'),redirect.url).pathname,'/docs/new-admin/')
+  assert.equal((await api('settings',config)).status,409)
+  await db.initialize(data)
+  assert.equal((await api('records')).body.total,1)
+  assert.deepEqual(await (await fetch(url+'/docs/config.json')).json(),{name:'Documentation',restricted:false})
+  for(const slug of ['admin','old','new-admin'])assert.equal((await fetch(url+'/docs/'+slug+'/api/session')).status,404)
+  const redirect=await fetch(url+'/docs/admin-private',{redirect:'manual'})
+  assert.equal(new URL(redirect.headers.get('location'),redirect.url).pathname,'/docs/admin-private/')
 })
 test('updates require agent, exclusive claim, exact confirmed revision and a valid transition',async t=>{
   const revision='a'.repeat(40),latest='b'.repeat(40)
-  const {api,login,password,data}=await fixture(t,{revision});await login()
-  const proxy=updates(data,revision)
+  const {api,login,db}=await fixture(t,{revision});await login()
+  const proxy=updates(db,revision)
   assert.equal((await api('update',{action:'check'})).status,503)
-  assert.equal(proxy.claim(),null)
+  assert.equal((await proxy.status()).version,'1.11')
+  assert.equal(await proxy.claim(),null)
   assert.equal((await api('update',{action:'check'})).status,200)
-  const task=proxy.claim();assert.equal(proxy.claim(),null)
+  const task=await proxy.claim();assert.equal(await proxy.claim(),null)
   assert.equal((await api('update',{action:'check'})).status,409)
-  assert.throws(()=>proxy.advance(task.job,'installed',latest))
-  proxy.advance(task.job,'ready',latest)
-  assert.equal((await api('update',{action:'install',target:revision,password})).status,409)
-  assert.equal((await api('update',{action:'install',target:latest,password})).status,200)
-  const next=proxy.claim();assert.equal(next.phase,'building')
-  for(const phase of ['backup','switching'])proxy.advance(next.job,phase,latest)
-  assert.throws(()=>proxy.advance(next.job,'installed',latest))
-  updates(data,latest).advance(next.job,'installed',latest)
-  assert.equal(proxy.status().phase,'installed')
+  await assert.rejects(()=>proxy.advance(task.job,'installed',latest))
+  await proxy.advance(task.job,'ready',latest)
+  assert.equal((await api('update',{action:'install',target:revision})).status,409)
+  assert.equal((await api('update',{action:'install',target:latest})).status,200)
+  const next=await proxy.claim();assert.equal(next.phase,'building')
+  for(const phase of ['backup','switching'])await proxy.advance(next.job,phase,latest)
+  await assert.rejects(()=>proxy.advance(next.job,'installed',latest))
+  await updates(db,latest).advance(next.job,'installed',latest)
+  assert.equal((await proxy.status()).phase,'installed')
 })

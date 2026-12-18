@@ -1,5 +1,6 @@
 import { ref } from 'vue'
-import { ElMessageBox, ElMessage } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify, clearFeedback } from './feedback.js'
 
 export const account=ref('')
 const embedded=window.parent!==window
@@ -15,7 +16,7 @@ export const canRemember=ref(window.isSecureContext&&(!embedded||!!credential())
 const events=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('docs.desk:'+location.pathname):null
 let generation=0
 export function clearSession(){
-  generation++;account.value='';ElMessageBox.close()
+  generation++;account.value='';ElMessageBox.close();clearFeedback()
 }
 export function observeSession(refresh){
   function storage(e){
@@ -56,14 +57,17 @@ export async function api(path,input){
   return data
 }
 export function failure(e){
-  if(e!=='cancel'&&e!=='close')ElMessage.error(e.message||'请求失败，请重试')
+  if(e!=='cancel'&&e!=='close')notify(e.message||'请求失败，请重试')
 }
 export async function confirmWrite(path,body,title){
-  const {value:password}=await ElMessageBox.prompt('请再次输入管理员密码',title,{
-    inputType:'password',inputPlaceholder:'管理员密码',confirmButtonText:'确认',cancelButtonText:'取消',
-    closeOnClickModal:false,inputValidator:v=>!!v||'请输入密码'
+  const update=path==='update'
+  const current=generation
+  await ElMessageBox.confirm(update?`将安装 ${body.target.slice(0,12)}。服务会短暂重启。`:title,update?'确认更新':'确认操作',{
+    confirmButtonText:update?'确认更新':'确认',cancelButtonText:'取消',closeOnClickModal:false,
+    confirmButtonType:body.restore||body.remove?'danger':'primary'
   })
-  return api(path,{...body,password})
+  if(current!==generation)throw Error('请重新登录')
+  return api(path,body)
 }
 export function download(name,content,type='text/markdown'){
   const a=document.createElement('a')

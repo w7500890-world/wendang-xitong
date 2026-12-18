@@ -24,7 +24,6 @@ export function atomic(file,text) {
 export function readJson(path,fallback){
   try{return JSON.parse(readFileSync(path,'utf8'))}catch(e){if(e.code==='ENOENT')return fallback;throw e}
 }
-export const writeJson=(path,value)=>atomic(path,JSON.stringify(value,null,2)+'\n')
 
 export function normalizeIP(value){
   if(typeof value!=='string'||value.includes('%'))return ''
@@ -53,35 +52,39 @@ export function parseTarget(input){
   return {target:ip+(prefix===undefined?'':'/'+mask), matches:value=>list.check(value,isIP(value)===6?'ipv6':'ipv4')}
 }
 
-export function store(content,data,upstream){
-  const history=join(data,'history'), configFile=join(data,'settings.json'), rulesFile=join(data,'rules.json')
+export function store(content,data,upstream,db){
+  const history=join(data,'history')
   mkdirSync(history,{recursive:true,mode:0o700})
-  const settings=readJson(configFile,{name:'灵VAI',slug:'admin',online:true,restricted:false,retention:30})
-  // Ignore the legacy override without rewriting the administrator's file on startup.
-  delete settings.language
-  const rules=readJson(rulesFile,[])
-  const matchers=new Map(rules.filter(x=>x.type==='ip').map(x=>[x.id,parseTarget(x.target)]))
+  async function snapshot(){
+    const {config}=await db.first('SELECT config FROM docs_settings WHERE id=1')
+    return {...config,configured:!!upstream,revision:digest(JSON.stringify(config))}
+  }
+  async function listRules(){return (await db.rows(`SELECT body FROM docs_rules ORDER BY (body->>'at')::bigint DESC`)).map(r=>r.body)}
   const alive=r=>!r.until||r.until>Date.now()
-  const denied=(type,value)=>rules.some(r=>r.type===type && alive(r) && (type==='ip'?matchers.get(r.id).matches(value):r.target===value))
-  const snapshot=()=>({...settings,configured:!!upstream,revision:digest(JSON.stringify(settings))})
-  function saveSettings(input){
-    const {name,slug,online,restricted,retention,revision}=input
-    check(snapshot().revision===revision,'设置已被其他管理员更改，请刷新后再试',409)
+  async function denied(type,value){
+    const expr=type==='ip'?`$2::inet <<= (body->>'target')::inet`:`body->>'target'=$2`
+    return !!await db.first(`SELECT 1 FROM docs_rules WHERE CASE WHEN body->>'type'=$1 THEN ${expr} ELSE false END
+      AND ((body->>'until')::bigint=0 OR (body->>'until')::bigint>$3) LIMIT 1`,type,value,Date.now())
+  }
+  async function saveSettings(input){
+    const {name,online,restricted,retention,revision}=input
+    check(!Object.hasOwn(input,'slug'),'管理入口仅可由部署环境配置')
+    check((await snapshot()).revision===revision,'设置已被其他管理员更改，请刷新后再试',409)
     check(typeof name==='string' && name.trim() && name.length<=50,'请填写独立文档页名称')
-    check(typeof slug==='string' && /^[a-z][a-z0-9_-]{2,39}$/.test(slug) && !['docs','assets','api','healthz'].includes(slug),'入口须以小写字母开头，长度 3 至 40 位，不得使用保留字')
     check(Number.isInteger(retention) && retention>=1 && retention<=90,'日志保留期为 1 至 90 天')
     check(typeof online==='boolean' && typeof restricted==='boolean')
     check(!restricted||upstream,'请先配置 SUB2API_API_BASE')
-    check(restricted||!rules.some(r=>r.type==='user'&&alive(r)),'请先移除生效中的用户黑名单，防止匿名绕过')
-    const next={name:name.trim(),slug,online,restricted,retention}
-    writeJson(configFile,next);Object.assign(settings,next);return snapshot()
+    check(restricted||!(await listRules()).some(r=>r.type==='user'&&alive(r)),'请先移除生效中的用户黑名单，防止匿名绕过')
+    await db.run('UPDATE docs_settings SET config=$1 WHERE id=1',[{name:name.trim(),online,restricted,retention}])
+    return snapshot()
   }
-  function changeRule(input){
+  async function changeRule(input){
+    const rules=await listRules(),settings=await snapshot()
     if(input.remove){
       const i=rules.findIndex(r=>r.id===input.remove)
       check(i>=0,'该规则已不存在',404)
       const [entry]=rules.slice(i,i+1)
-      writeJson(rulesFile,rules.filter(r=>r!==entry));rules.splice(i,1);matchers.delete(entry.id)
+      await db.run('DELETE FROM docs_rules WHERE id=$1',[entry.id])
       return entry
     }
     const {type,reason,until}=input
@@ -93,7 +96,7 @@ export function store(content,data,upstream){
     check(!rules.some(r=>alive(r)&&r.type===type&&r.target===target),'该对象已有限制',409)
     check(rules.length<2000,'规则已满，请先清理过期项')
     const entry={type,target,reason:reason.trim(),until,id:randomUUID(),at:Date.now()}
-    writeJson(rulesFile,[entry,...rules]);rules.unshift(entry);if(matcher)matchers.set(entry.id,matcher)
+    await db.run('INSERT INTO docs_rules VALUES($1,$2)',[entry.id,entry])
     return entry
   }
   function path(lang){ check(langs.includes(lang),'文档不存在',404);return join(content,lang+'.md') }
@@ -117,18 +120,22 @@ export function store(content,data,upstream){
     check(versions(lang).some(v=>v.id===id),'历史版本不存在',404)
     return readFileSync(join(history,id),'utf8')
   }
-  function publish(lang,{text,revision,restore}){
+  async function publish(lang,{text,revision,restore},audit){
     if(restore)text=historyText(lang,restore)
     check(typeof text==='string' && text.trim() && !text.includes('\0') && Buffer.byteLength(text)<=limit,'文档不能为空，且不超过 1 MiB')
     // Re-read the current file on writes, even when an external editor preserved timestamps.
     cache.delete(lang)
     const old=read(lang)
     check(revision===old.revision,'文件已变更，已保留当前编辑内容。请先下载草稿，再刷新核对。',409)
+    await audit(`${restore?'恢复':'保存'} ${lang}.md · ${digest(text).slice(0,12)}`)
     if(old.text===text)return old
+    cache.delete(lang)
+    check(read(lang).revision===revision,'文件已变更，请先下载草稿，再刷新核对。',409)
     atomic(join(history,`${lang}-${stamp()}.md`),old.text)
     atomic(path(lang),text);cache.delete(lang)
-    for(const item of versions(lang).slice(30))unlinkSync(join(history,item.id))
+    try{for(const item of versions(lang).slice(30))unlinkSync(join(history,item.id))}
+    catch{console.error('Failed to prune document history')}
     return read(lang)
   }
-  return {settings,snapshot,saveSettings,rules,changeRule,denied,read,publish,versions,historyText}
+  return {snapshot,saveSettings,listRules,changeRule,denied,read,publish,versions,historyText}
 }

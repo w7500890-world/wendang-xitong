@@ -14,6 +14,10 @@ async function setup(t,options){
   const page=await context.newPage()
   page.setDefaultTimeout(6000)
   const errors=[]
+  page.on('request',r=>{
+    const path=new URL(r.url()).pathname
+    if(r.method()==='POST'&&path.startsWith('/docs/admin/api/')&&!path.endsWith('/login')&&Object.hasOwn(r.postDataJSON()||{},'password'))errors.push('Unexpected password')
+  })
   page.on('pageerror',e=>errors.push(e.message))
   t.after(()=>expect(errors).toEqual([]))
   const button=name=>page.getByRole('button',{name,exact:true})
@@ -38,9 +42,9 @@ async function setup(t,options){
     await button('登录').click()
     await expect(page.getByText('访问概况')).toBeVisible()
   }
-  async function confirm(password=f.password){
+  async function confirm(){
     const prompt=page.locator('.el-message-box')
-    await prompt.locator('input').fill(password)
+    await expect(prompt.locator('input:visible')).toHaveCount(0)
     await prompt.getByRole('button',{name:'确认',exact:true}).click()
     await expect(prompt).toBeHidden()
   }
@@ -54,6 +58,7 @@ test('standalone reader follows Sub2API across tabs, preserves chapters and fits
   await page.goto(url+'/docs/')
   await expect(page.locator('article h1')).toContainText('欢迎')
   await expect(page.locator('#main-header .brand')).toHaveText('灵VAI')
+  await expect(page).toHaveTitle('文档 - 灵VAI')
   await expect(page.locator('#main-header button')).toHaveCount(0)
   await shot('reader')
   await page.getByPlaceholder('搜索文档').fill('CC Switch')
@@ -62,6 +67,7 @@ test('standalone reader follows Sub2API across tabs, preserves chapters and fits
   await host.evaluate(()=>{localStorage.setItem('sub2api_locale','en-US');localStorage.setItem('theme','dark')})
   await expect(page.locator('article h1')).toContainText('Download')
   await expect(page.locator('#main-header .login')).toHaveText('Sign In')
+  await expect(page).toHaveTitle('Documentation - 灵VAI')
   await expect(page.locator('.nav-category-name').last()).toHaveText('Connecting to models')
   await expect(page.locator('html')).toHaveClass(/dark/)
   await page.reload()
@@ -284,7 +290,7 @@ test('remembered admin works menu to direct and back, rechecks account changes a
     await switchTo('alice')
   }
 })
-test('admin writes only after verification; history restore; dirty prevention; navigation and logout',async t=>{
+test('admin uses the login session; history restore; dirty prevention; navigation and logout',async t=>{
   const {page,shot,menu,button,content,confirm,signIn,url}=await setup(t)
   await page.goto(url+'/docs/');await expect(page.locator('article h1')).toBeVisible()
   await signIn();await expect(page.locator('.el-table__body tr')).toHaveCount(7)
@@ -297,8 +303,8 @@ test('admin writes only after verification; history restore; dirty prevention; n
   await textarea.fill('# 示例\n\n## 新标题\n\n新的正文')
   await expect(page.locator('.preview h1')).toHaveText('新标题')
   await menu('英文文档');await button('继续编辑').click();await expect(textarea).toHaveValue(/新标题/)
-  await button('保存发布').click();await confirm('bad-secret')
-  await expect(page.getByText('账号或密码错误')).toBeVisible()
+  await expect(page).toHaveTitle('文档系统')
+  await button('保存发布').click();await button('取消').click()
   expect(readFileSync(file,'utf8')).toBe(before)
   await button('保存发布').click();await confirm()
   await expect(page.getByText('已发布',{exact:true})).toBeVisible()
@@ -310,7 +316,8 @@ test('admin writes only after verification; history restore; dirty prevention; n
   await menu('访问记录');await expect(page.getByText('zh.md').first()).toBeVisible()
   const dl=page.waitForEvent('download');await button('导出').click();expect((await dl).suggestedFilename()).toBe('access.csv')
   await menu('操作日志');await expect(page.getByText(/恢复 zh.md/)).toBeVisible()
-  await menu('系统更新');await expect(page.getByText('更新代理离线')).toBeVisible()
+  await menu('系统更新');await expect(page.getByText('宿主机更新服务未连接')).toBeVisible()
+  await expect(page.getByText('1.11',{exact:true})).toBeVisible()
   await button('退出登录').click();await expect(page.getByPlaceholder('请输入密码')).toBeVisible()
 })
 test('admin manages IP rules, mobile menu, dark mode and entry address',async t=>{
@@ -328,9 +335,24 @@ test('admin manages IP rules, mobile menu, dark mode and entry address',async t=
   await button('打开菜单').click();await menu('系统设置')
   await expect(page.getByLabel('独立文档页名称（页头与标签页）')).toHaveValue('灵VAI')
   await expect(page.getByText('默认语言')).toHaveCount(0)
-  await page.getByLabel('管理入口').fill('console')
+  await expect(page.getByLabel('管理入口')).toHaveCount(0)
+  await page.getByLabel('独立文档页名称（页头与标签页）').fill('1222')
   await fit();await button('保存设置').click();await confirm()
-  await expect(page).toHaveURL(url+'/docs/console/');await expect(page.getByPlaceholder('请输入账号')).toHaveValue('')
+  await expect(page.getByText('设置已保存')).toBeVisible()
+  await expect(page).toHaveTitle('文档系统')
+  await page.goto(url+'/docs/?lang=zh');await expect(page).toHaveTitle('文档 - 1222')
+})
+test('reader loading state has a spinner without visible placeholder text',async t=>{
+  const {page,url}=await setup(t)
+  let release
+  const paused=new Promise(resolve=>{release=resolve})
+  await page.route('**/config.json',async route=>{await paused;await route.continue()})
+  try{
+    await page.goto(url+'/docs/',{waitUntil:'domcontentloaded'})
+    await expect(page.locator('.loading .spinner')).toBeVisible()
+    await expect(page.locator('.loading')).toHaveText('')
+  }finally{release()}
+  await expect(page.locator('article')).toBeVisible()
 })
 test('raw HTML, javascript links and data URLs are not executable; fenced code stays intact',async t=>{
   const {page,url,content}=await setup(t)

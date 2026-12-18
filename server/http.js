@@ -31,15 +31,18 @@ function asset(res,dist,side,path){
   if(file!=='index.html')res.setHeader('Cache-Control','public, max-age=31536000, immutable')
   response(res,200,readFileSync(full),mime)
 }
-export function makeServer({content,data,dist,account,password,proxy,base,revision=''}){
+export async function makeServer({content,data,dist,account,password,proxy,base,revision='',db,slug,clock}){
+  check(typeof slug==='string' && /^[a-z][a-z0-9_-]{2,39}$/.test(slug) && !['docs','assets','api','healthz','login','logout'].includes(slug),'DOCS_ADMIN_PATH 配置不合法')
+  const prefix='/'+slug
   const verifyUser=upstream(base)
-  const files=store(content,data,verifyUser)
-  const {settings}=files
-  const auth=adminAuth(account,password,proxy,data,()=>settings.slug)
-  const records=journal(data,settings)
-  const updater=updates(data,revision)
+  const files=store(content,data,verifyUser,db)
+  const auth=adminAuth(account,password,proxy,db,slug,clock)
+  const records=journal(db,files.snapshot)
+  const updater=updates(db,revision)
   const health=()=>langs.every(lang=>files.read(lang).size>0)
   check(health(),'请检查 zh.md 和 en.md')
+  await db.initialize(data)
+  await records.compact()
   async function route(req,res){
     const {pathname,searchParams}=new URL(req.url,'http://localhost')
     const path=pathname.replace(/^\/docs(?=\/)/,'')
@@ -51,32 +54,37 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
     res.setHeader('Referrer-Policy','no-referrer')
     res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; form-action 'self'")
     res.setHeader('X-Frame-Options','SAMEORIGIN')
-    const prefix='/'+settings.slug
     if(get && (path==='/docs' || path===prefix)){
       if(path===prefix){searchParams.delete('token');searchParams.delete('src_url')}
       const query=searchParams.toString()
       res.writeHead(308,{Location:'./'+path.slice(1)+'/'+(query?'?'+query:'')});return res.end()
     }
-    if(get && path==='/healthz'){check(health(),'检查失败',503);return json({ok:true})}
-    if(get && path==='/config.json')return json({name:settings.name,restricted:settings.restricted})
+    if(get && path==='/healthz'){check(health()&&await db.first('SELECT id FROM docs_settings WHERE id=1'),'检查失败',503);return json({ok:true})}
+    if(get && path==='/config.json'){
+      const {name,restricted}=await files.snapshot()
+      return json({name,restricted})
+    }
     if(get && /^\/(zh|en)\.md$/.test(path)){
       const lang=path.slice(1,3)
       let user='',status=200
       try{
-        check(!files.denied('ip',ip),'访问受限',403)
+        const settings=await files.snapshot()
+        check(!await files.denied('ip',ip),'访问受限',403)
         check(settings.online,'文档暂时不可用',503)
         if(settings.restricted){
           check(verifyUser,'身份服务未配置',503)
           user=await verifyUser(req,ip)
-          check(!files.denied('user',user),'访问受限',403)
+          check(!await files.denied('user',user),'访问受限',403)
         }
-        check(settings.online && !files.denied('ip',ip),'访问受限',403)
+        const latest=await files.snapshot()
+        check(latest.online && (!latest.restricted||user) && !await files.denied('ip',ip),'访问受限',403)
+        if(req.method==='GET')await records.record({kind:'access',ip,user,lang,status})
         response(res,200,files.read(lang).text,'text/markdown; charset=utf-8')
       }catch(error){
         status=error instanceof Problem?error.status:500
         throw error
       }finally{
-        if(req.method==='GET') records.record({kind:'access',ip,user,lang,status})
+        if(status!==200&&req.method==='GET')await records.record({kind:'access',ip,user,lang,status})
       }
       return
     }
@@ -107,19 +115,19 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
     }
     let scope=''
     if(!login){
-      const previous=auth.session(req)
+      const previous=await auth.session(req)
       check(previous,'请重新登录',401)
       scope=await binding(previous.remember)
-      check(auth.valid(req,scope),'请重新登录',401)
+      check(await auth.valid(req,scope),'请重新登录',401)
     }
     const match=op.match(/^documents\/(zh|en)$/)
     if(get){
       if(op==='session')return json({account:auth.account})
-      if(op==='settings')return json(files.snapshot())
-      if(op==='rules')return json({items:files.rules,restricted:settings.restricted})
-      if(op==='reports')return json(records.report(searchParams))
-      if(op==='records')return json(records.query(searchParams))
-      if(op==='update')return json(updater.status())
+      if(op==='settings')return json(await files.snapshot())
+      if(op==='rules')return json({items:await files.listRules(),restricted:(await files.snapshot()).restricted})
+      if(op==='reports')return json(await records.report(searchParams))
+      if(op==='records')return json(await records.query(searchParams))
+      if(op==='update')return json(await updater.status())
       if(op==='data')return json(langs.map(lang=>{
         const {text,...meta}=files.read(lang)
         return {...meta,versions:files.versions(lang)}
@@ -131,39 +139,36 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
       throw new Problem(404,'不存在')
     }
     const input=await body(req)
-    if(!login)check(auth.valid(req,scope),'请重新登录',401)
-    if(op==='logout'){auth.issue(req,res,false);audit('退出登录');return json({ok:true})}
-    if(op==='update'&&input.action==='check'){
-      const state=updater.enqueue('check');audit('检查更新');return json(state)
-    }
-    try{auth.verify(ip,login?input.account:auth.account,input.password)}
-    catch(e){if(e.status!==429)audit(login?'登录失败':'操作验证失败',403);throw e}
     if(login){
+      try{auth.verify(ip,input.account,input.password)}
+      catch(e){if(e.status!==429)await audit('登录失败',403);throw e}
       const remember=input.remember===true
       const loginScope=await binding(remember)
-      check(prefix==='/'+settings.slug,'请重新登录',401)
-      auth.issue(req,res,true,remember,loginScope)
-      audit(remember?'登录 · 保持登录 30 天':'登录');return json({account:auth.account})
+      await db.write(async()=>{
+        await auth.issue(req,res,true,remember,loginScope)
+        await audit(remember?'登录 · 保持登录 30 天':'登录')
+      })
+      return json({account:auth.account})
     }
-    check(!['backup','switching'].includes(updater.status().phase),'系统正在备份或切换版本，请稍后重试',409)
-    if(match){
-      const doc=files.publish(match[1],input)
-      audit(`${input.restore?'恢复':'保存'} ${doc.lang}.md · ${doc.revision.slice(0,12)}`);return json(doc)
-    }
-    if(op==='settings'){
-      const moved=settings.slug!==input.slug
-      const result=files.saveSettings(input);records.compact()
-      if(moved){auth.revoke();auth.issue(req,res,false)}
-      audit(moved?'更改管理入口':'修改系统设置');return json(result)
-    }
-    if(op==='rules'){
-      const rule=files.changeRule(input)
-      audit(`${input.remove?'解除限制':'新增限制'} · ${rule.target}`);return json({ok:true})
-    }
-    if(op==='update'&&input.action==='install'){
-      const state=updater.enqueue('install',input.target);audit('安装更新 · '+input.target.slice(0,12));return json(state)
-    }
-    throw new Problem(404,'不存在')
+    return json(await db.write(async()=>{
+      check(await auth.valid(req,scope),'请重新登录',401)
+      if(op==='logout'){await auth.issue(req,res,false);await audit('退出登录');return {ok:true}}
+      check(!['backup','switching'].includes((await updater.status()).phase),'系统正在备份或切换版本，请稍后重试',409)
+      if(match)return files.publish(match[1],input,audit)
+      if(op==='settings'){
+        const result=await files.saveSettings(input);await records.compact()
+        await audit('修改系统设置');return result
+      }
+      if(op==='rules'){
+        const rule=await files.changeRule(input)
+        await audit(`${input.remove?'解除限制':'新增限制'} · ${rule.target}`);return {ok:true}
+      }
+      if(op==='update'){
+        const state=await updater.enqueue(input.action,input.target)
+        await audit(input.action==='check'?'检查更新':'安装更新 · '+input.target.slice(0,12));return state
+      }
+      throw new Problem(404,'不存在')
+    }))
   }
   return createServer({requestTimeout:30000,headersTimeout:10000},(req,res)=>{
     route(req,res).catch(error=>{

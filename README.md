@@ -1,12 +1,14 @@
 # 文档系统
 
-供 Sub2API 自定义菜单嵌入的中英文文档站。阅读端、管理端都是 Vue 3；后台采用 Element Plus。一个 Node.js 服务同时提供页面、鉴权和文件操作，无数据库。不需要为两个页面分别启动容器。
+供 Sub2API 自定义菜单嵌入的中英文文档站。阅读端、管理端都是 Vue 3；后台采用 Element Plus。一个 Node.js 应用提供两个页面和 API。正文与版本历史仍是 Markdown；设置、黑名单、访问与审计记录、设备授权及更新任务由独立 PostgreSQL 18 容器持久化。
+
+**1.11 升级提示**：旧版需先停写备份，再按[迁移指南](deploy/operations.md#从旧版迁移)人工更新编排、环境变量和宿主代理。不要让旧代理直接跨版本安装。
 
 | 入口 | 默认地址 | 用途 |
 | --- | --- | --- |
 | 阅读 | `http://127.0.0.1:8088/docs/` | 同源嵌入或独立阅读 |
-| 后台 | `http://127.0.0.1:8088/docs/admin/` | 独立管理账号登录，入口可改 |
-| 健康检查 | `http://127.0.0.1:8088/docs/healthz` | 验证两个正文文件均可读取 |
+| 后台 | `/docs/<DOCS_ADMIN_PATH>/` | 独立管理账号登录，入口仅由部署环境设置 |
+| 健康检查 | `http://127.0.0.1:8088/docs/healthz` | 验证正文和管理数据库均可读取 |
 
 ## 部署
 
@@ -16,6 +18,8 @@
 git clone https://github.com/w7500890-world/wendang-xitong.git docs
 cd docs
 npm run setup
+# 首次启动前按下方 Linux 权限说明检查目录属主，并配置 .env
+docker compose config --quiet
 docker compose up -d --build --wait
 docker compose ps
 curl -fsS http://127.0.0.1:8088/docs/healthz
@@ -33,6 +37,8 @@ curl -fsS http://127.0.0.1:8088/docs/healthz
 | --- | --- |
 | `DOCS_ADMIN` | 独立管理账号，2 至 64 位，允许字母、数字、`_ . @ -` |
 | `DOCS_PASSWORD` | 至少 16 位，建议使用随机生成值；不得复用主站密码 |
+| `DOCS_ADMIN_PATH` | 管理入口单段，初始化随机生成 `admin-` 加 24 位十六进制字符，不含 `/` |
+| `DOCS_PG_ROOT_PASSWORD`、`DOCS_PG_PASSWORD` | 初始化时分别生成的数据库管理员及应用角色密码，独立于主站和工单；已有卷改密须同步变更 PostgreSQL 角色 |
 | `DOCS_PORT` | 本机监听端口，默认 `8088` |
 | `DOCS_NETWORK` / `DOCS_NETWORK_EXTERNAL` | 默认由 Compose 创建独立网络。接入已有 Docker 网关时，分别填共享应用网络的名称和 `true` |
 | `DOCS_REVISION` | 构建时写入的完整 Git 提交号，初始化时自动生成 |
@@ -40,13 +46,13 @@ curl -fsS http://127.0.0.1:8088/docs/healthz
 | `TRUSTED_PROXY` | 可选，直连应用的可信代理单个 IP；留空忽略用户传来的 IP 头 |
 | `DOCS_UID` / `DOCS_GID` | 可选，文件属主的 UID / GID |
 
-更换密码或调整运行变量后执行 `docker compose up -d --no-build --force-recreate --wait docs`。普通会话在重启时失效；保持登录的设备可跨重启使用，更换管理账号或密码后原凭证失效。不要把 `docker compose config` 的完整输出发到公开渠道。管理地址在后台「系统设置」修改，改址后旧入口失效、所有管理员需重新登录；忘记地址可在 `.data/runtime/settings.json` 查看 `slug`。没有此文件时使用 `admin`。
+更换管理密码或修改 `.env` 的 `DOCS_ADMIN_PATH` 后执行 `docker compose up -d --no-build --force-recreate --wait docs`，并同步修改 Sub2API 仅管理员可见的菜单。旧入口及旧设备授权失效。普通会话重启时失效。不要发布完整 `docker compose config` 输出。独立页标题为「文档 - 设置名称」或「Documentation - 设置名称」，管理端标题固定为「文档系统」。
 
 ## Sub2API 同域接入
 
 1. 在主站 HTTPS `server` 内引入 [Nginx 片段](deploy/nginx.conf)，按实际情况调整端口。先备份主站配置，执行 `nginx -t`，验证无误后 `nginx -s reload`。不能把整个仓库设置为静态站点目录。示例保留 `/docs/` 前缀，应用也兼容剥离前缀的反代。
 2. 若 Nginx 在容器内，`127.0.0.1` 指向 Nginx 自身。让它与 docs 加入同一受控网络，将上游地址替换为 `http://docs:8080`，并在容器变更 IP 后刷新解析。反向代理应保留外部 Host 和端口、覆盖客户端 IP、只传文档会话 Cookie。检查上层 CDN、负载均衡和日志系统，避免记录含 Token 的查询参数。
-3. 通过主站检查 `/docs/healthz` 返回 `{"ok":true}`，再打开 `/docs/` 和 `/docs/admin/`。在 Sub2API 自定义菜单填写完整同源地址，如 `https://你的域名/docs/`，不用手动拼接 Token 或显示参数。协议、主机和端口必须全部一致，不要用 `8088` 嵌入其他端口的主站。保留 `SAMEORIGIN` 与 `frame-ancestors 'self'`。
+3. 通过主站检查 `/docs/healthz` 返回 `{"ok":true}`，再打开 `/docs/` 和 `/docs/<DOCS_ADMIN_PATH>/`。在 Sub2API 自定义菜单填写完整同源地址，如 `https://你的域名/docs/`，不用手动拼接 Token 或显示参数。协议、主机和端口必须全部一致，不要用 `8088` 嵌入其他端口的主站。保留 `SAMEORIGIN` 与 `frame-ancestors 'self'`。
 4. 默认允许匿名阅读。需要限制时，先配置 `SUB2API_API_BASE` 并重建容器，再在后台开启「仅限 Sub2API 登录用户」。读取正文时服务端用 Bearer Token 请求固定上游的 `/auth/me`，不信任 URL 的 `user_id`、`src_host`。未登录或失效返回 401，黑名单返回 403，停用或验证服务故障返回 503。上游应为 HTTPS 或隔离内网地址。独立阅读页的主站登录及控制台链接需要同域 Sub2API。
 5. 检查「访问记录」中的来源 IP。使用代理时 `TRUSTED_PROXY` 应为应用实际看到的代理地址（Docker 映射后可能是网关）。只有该地址能提供 `X-Docs-Client-IP`。代理必须覆盖这个头并禁止绕过代理直连。未正确配置前不要封禁共用代理地址。
 
@@ -66,10 +72,10 @@ SUB2API_API_BASE=http://sub2api:8080/api/v1
 ## 日常运营
 
 - **内容**：`html/zh.md`、`html/en.md` 是唯一正文。一级标题分组、二级标题分页。每页目录优先提取三级及以下的小标题；没有小标题时提取段落或列表开头的加粗标题（例如 FAQ），再无条目则使用本页标题。宽屏右侧常驻，窄屏点击目录图标展开。可使用普通 Markdown、代码块、脚注、任务清单和 `[TOC]`。禁用原始 HTML。阅读端支持侧栏搜索、上一页/下一页、复制代码和移动导航。
-- **发布**：中文和英文分别编辑、导入、预览、下载。每份最多 1 MiB；保存先复核管理密码，再按 SHA-256 校验版本，写入临时文件后替换。若提示冲突，请下载草稿并刷新合并。后台保存与恢复前自动归档旧版，每种语言保留最近 30 份。外部直接写文件绕过历史及审计，发布时不要并行修改同一个文件。
-- **数据管理**：查看大小、更新时间、摘要、版本预览和恢复。恢复也需要密码和当前文件版本。登录及敏感操作校验连续失败会限速。账号、密码、Token 不写入访问日志。
-- **管理登录**：默认使用 8 小时会话。仅在个人设备勾选「记住密码」，本次登录有效期固定为 30 天，不自动续期。浏览器仅保存随机 HttpOnly 设备 Cookie，服务端存储凭证指纹、身份绑定和到期时间。退出会撤销当前凭证；敏感操作仍须重新验证密码。
-- **管理菜单与直链**：配置 `SUB2API_API_BASE` 后，可在 Sub2API 添加仅管理员可见的同源管理菜单，例如 `https://example.com/docs/admin/`。先登录主站，再从任一入口登录文档后台并勾选「记住密码」。同一浏览器内，菜单、新窗口和直链共用该设备授权；更换主站账号不能沿用授权。主站管理员身份本身不授予文档管理权。工单和文档后台需分别登录。
+- **发布**：中文和英文分别编辑、导入、预览、下载。每份最多 1 MiB；按 SHA-256 校验版本，通过同目录临时文件原子替换。若冲突，请下载草稿并刷新合并。保存与恢复前自动归档旧版，每种语言保留最近 30 份。外部编辑绕过历史及审计，请勿并行修改。
+- **数据管理**：查看大小、更新时间、摘要、版本预览和恢复。恢复校验当前文件版本。登录失败限速，密码与 Token 不写入访问记录。
+- **管理登录**：普通会话 8 小时。仅在个人设备勾选「记住密码」，有效期固定 30 天，不自动续期。浏览器只保存随机 HttpOnly 设备 Cookie，服务端存储指纹、身份绑定和到期时间。退出撤销当前凭证。登录后保存、恢复和更新无需重复输入管理密码，服务端仍验证会话与来源并记录审计。
+- **管理菜单与直链**：配置 `SUB2API_API_BASE` 后，可在 Sub2API 添加仅管理员可见的同源管理菜单，例如 `https://example.com/docs/<DOCS_ADMIN_PATH>/`。先登录主站，再从任一入口登录文档后台并勾选「记住密码」。同一浏览器内，菜单、新窗口和直链共用该设备授权；更换主站账号不能沿用授权。主站管理员身份本身不授予文档管理权。工单和文档后台需分别登录。
 - **报表与日志**：北京时间统计今天、近 7 或 30 天的成功读取量、独立 IP、语言分布和拒绝/失败。一次正文 GET 算一次读取，浏览器内切换章节不重复计数，IP 不等于账号数。记录支持搜索、日期范围、状态、语言筛选及 CSV 导出。操作日志单独查询。日志按设置保留 1 至 90 天，访问和操作合计约 5 万条，达到上限将清理最早记录。导出文件包含来源地址，请限制访问。
 - **黑名单**：支持 IPv4、IPv6、CIDR、经验证的 Sub2API 用户 ID，可设截止时间及内部原因。启用用户限制前必须开启登录验证；先清除生效的用户规则才能重新开放匿名阅读。限制仅针对正文，不会锁死独立后台。
 
@@ -87,4 +93,4 @@ npm run test:ui
 npm audit
 ```
 
-UI 测试默认使用已安装的 Chrome，可通过 `BROWSER_CHANNEL` 指定兼容通道；测试使用临时目录和独立浏览器，截图在被忽略的 `.data/`。本地不使用容器时，先运行 `npm run setup` 和 `npm run build`，再执行 `node --env-file=.env server/main.js`，默认监听 `127.0.0.1:8088`。不要与容器并行写同一目录。
+UI 测试默认使用已安装的 Chrome，可通过 `BROWSER_CHANNEL` 指定兼容通道；截图在被忽略的 `.data/`。默认测试使用 PGlite，也可设置 `TEST_POSTGRES_URL` 指向专用空测试库，严禁使用生产库。非容器启动请另外配置 `PGHOST`、`PGPORT`、`PGDATABASE=docs`、`PGUSER`、`PGPASSWORD`，确保应用角色可在 public 中创建表，再运行 `npm run build` 和 `node --env-file=.env server/main.js`。不要与容器并行写同一目录。

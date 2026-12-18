@@ -10,6 +10,9 @@ else{
   try{revision=execFileSync('git',['rev-parse','--verify','HEAD'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim()}catch{}
   const account='docs_'+randomBytes(6).toString('hex')
   const password=randomBytes(30).toString('base64url')
-  writeFileSync('.env',`DOCS_ADMIN=${account}\nDOCS_PASSWORD=${password}\nDOCS_REVISION=${revision}\nDOCS_PORT=8088\nSUB2API_API_BASE=\nTRUSTED_PROXY=\n`,{mode:0o600,flag:'wx'})
+  const key=()=>randomBytes(32).toString('hex')
+  const settings={DOCS_ADMIN:account,DOCS_PASSWORD:password,DOCS_ADMIN_PATH:'admin-'+key().slice(0,24),
+    DOCS_PG_ROOT_PASSWORD:key(),DOCS_PG_PASSWORD:key(),DOCS_REVISION:revision,DOCS_PORT:8088,SUB2API_API_BASE:'',TRUSTED_PROXY:''}
+  writeFileSync('.env',Object.entries(settings).map(([k,v])=>`${k}=${v}\n`).join(''),{mode:0o600,flag:'wx'})
   console.log('已在本机 .env 中生成随机管理凭据，请妥善保管。')
 }
