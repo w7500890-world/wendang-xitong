@@ -16,6 +16,20 @@ const inside=[...compose,'exec','-T','docs']
 const bridge=[...inside,'node','server/update-bridge.js']
 function verify(valid){if(!valid)throw Error('检查未通过')}
 
+// Compose can return dependency images too. Pin the target to the live service, never to output order.
+export function runningImage(read=docker){
+  const id=read(...compose,'ps','-q','docs')
+  if(!/^[a-f0-9]{12,64}$/.test(id))throw Error('Expected one running docs container')
+  const format='{{.Config.Image}} {{.Image}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}'
+  const [image,previous,project,service]=read('inspect','--type','container','--format',format,id).split(' ')
+  if(!/^[a-z0-9][a-z0-9_-]*$/.test(project)||service!=='docs'||image!==`${project}-docs`||!/^sha256:[a-f0-9]{64}$/.test(previous)){
+    throw Error('Unexpected docs container labels or image')
+  }
+  const images=read(...compose,'config','--images','docs').split(/\r?\n/)
+  if(images.filter(name=>name===image).length!==1)throw Error('Expected one matching docs image in Compose')
+  return {image,previous}
+}
+
 function backup(job){
   mkdirSync('.data/backups',{recursive:true,mode:0o700})
   const base=`.data/backups/${job}`
@@ -63,12 +77,7 @@ function install({job,current,latest,phase}){
     if(phase==='fetching')return report(target===current?'current':'ready',target)
     if(latest!==target||current===target)return report('changed',latest)
     step='检查运行镜像'
-    const image=docker(...compose,'config','--images','docs')
-    verify(/^[a-z0-9][a-z0-9_-]*-docs$/.test(image))
-    const id=docker(...compose,'ps','-q','docs')
-    verify(/^[a-f0-9]{12,64}$/.test(id))
-    const previous=docker('inspect','--format','{{.Image}}',id)
-    verify(/^sha256:[a-f0-9]{64}$/.test(previous))
+    const {image,previous}=runningImage()
     const next=`${image}:commit-${target}`
     step='构建、审计与测试';build(target,next)
     step='备份';report('backup',target)
@@ -94,8 +103,13 @@ function install({job,current,latest,phase}){
     report('failed')
   }
 }
-do{
-  try{const job=JSON.parse(docker(...bridge,'poll'));if(job)install(job)}
-  catch{console.error(new Date().toISOString(),'请检查 Docker、Compose 服务及更新桥。');if(once)process.exitCode=1}
-  if(!once)await wait(10000)
-}while(!once)
+if(import.meta.main){
+  if(process.argv.includes('--check-image')){
+    try{console.log(runningImage().image)}
+    catch{console.error('无法验证文档镜像，请检查 Compose 和容器标签。');process.exitCode=1}
+  }else do{
+    try{const job=JSON.parse(docker(...bridge,'poll'));if(job)install(job)}
+    catch{console.error(new Date().toISOString(),'请检查 Docker、Compose 服务及更新桥。');if(once)process.exitCode=1}
+    if(!once)await wait(10000)
+  }while(!once)
+}
