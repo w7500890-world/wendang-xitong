@@ -1,0 +1,92 @@
+// Run from the deployment checkout as a trusted host process, never in the web container.
+import { execFileSync } from 'node:child_process'
+import { closeSync, fsyncSync, mkdirSync, openSync, renameSync } from 'node:fs'
+import { setTimeout as wait } from 'node:timers/promises'
+
+const repo='https://github.com/w7500890-world/wendang-xitong.git'
+const once=process.argv.includes('--once')
+const sha=/^[a-f0-9]{40}$/
+const options={windowsHide:true,stdio:['ignore','pipe','pipe'],timeout:60000,maxBuffer:4*1024*1024,
+  env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'}}
+const run=(name,args,extra={})=>execFileSync(name,args,{...options,...extra})
+const git=(...args)=>run('git',['-c','credential.interactive=false','-c','http.followRedirects=false',...args]).toString().trim()
+const docker=(...args)=>run('docker',args).toString().trim()
+const compose=['compose','-f','docker-compose.yml']
+const inside=[...compose,'exec','-T','docs']
+const bridge=[...inside,'node','server/update-bridge.js']
+function verify(valid){if(!valid)throw Error('检查未通过')}
+
+function backup(job){
+  mkdirSync('.data/backups',{recursive:true,mode:0o700})
+  const target=`.data/backups/${job}.tgz`
+  const fd=openSync(target+'.partial','wx',0o600)
+  try{
+    run('docker',[...inside,'tar','--exclude=data/update.json*','--exclude=data/.agent','--exclude=*.tmp','-czf','-','-C','/',
+      'content/zh.md','content/en.md','data'],{stdio:['ignore',fd,'pipe'],timeout:300000})
+    fsyncSync(fd)
+  }finally{closeSync(fd)}
+  renameSync(target+'.partial',target)
+}
+function build(commit,tag){
+  // Changes to the build context, host scripts or deployment policy require manual review.
+  git('diff','--quiet','--exit-code','HEAD',commit,'--','Dockerfile','.dockerignore','.gitattributes','docker-compose.yml','scripts/updater.js')
+  const input=run('git',['archive','--format=tar',commit,'Dockerfile','.dockerignore','package.json','package-lock.json','vite.config.js',
+    'admin','reader','shared','server','tests'],{maxBuffer:64*1024*1024})
+  run('docker',['build','--build-arg','VERIFY_UPDATE=1','--build-arg',`DOCS_REVISION=${commit}`,'-t',tag,'-'],
+    {input,stdio:['pipe','ignore','inherit'],timeout:900000})
+}
+function install({job,current,latest,phase}){
+  verify(typeof job==='string'&&/^[a-f0-9-]{36}$/.test(job))
+  verify(phase==='fetching'||phase==='building')
+  verify(typeof current==='string'&&(!current||sha.test(current)))
+  verify(phase==='fetching'||(typeof latest==='string'&&sha.test(latest)))
+  const report=(stage,id='')=>{
+    console.log(new Date().toISOString(),job,stage,id)
+    docker(...bridge,'report',job,stage,id)
+  }
+  let step='拉取仓库'
+  try{
+    verify(git('remote','get-url','origin')===repo)
+    git('fetch','--quiet','--no-tags','--no-recurse-submodules',repo,'refs/heads/main')
+    const target=git('rev-parse','--verify','FETCH_HEAD^{commit}')
+    verify(sha.test(target));step='检查提交历史'
+    git('merge-base','--is-ancestor',current||'HEAD',target)
+    if(phase==='fetching')return report(target===current?'current':'ready',target)
+    if(latest!==target||current===target)return report('changed',latest)
+    step='检查运行镜像'
+    const image=docker(...compose,'config','--images','docs')
+    verify(/^[a-z0-9][a-z0-9_-]*-docs$/.test(image))
+    const id=docker(...compose,'ps','-q','docs')
+    verify(/^[a-f0-9]{12,64}$/.test(id))
+    const previous=docker('inspect','--format','{{.Image}}',id)
+    verify(/^sha256:[a-f0-9]{64}$/.test(previous))
+    const next=`${image}:commit-${target}`
+    step='构建、审计与测试';build(target,next)
+    step='备份';report('backup',target)
+    docker('tag',previous,`${image}:rollback-${job}`)
+    backup(job)
+    const switchTo=tag=>{
+      docker('tag',tag,image)
+      run('docker',[...compose,'up','-d','--no-build','--no-deps','--pull','never','--force-recreate','--wait','--wait-timeout','100','docs'],{timeout:150000})
+    }
+    step='切换容器';report('switching',target)
+    try{
+      switchTo(next)
+      verify(docker(...inside,'node','-p','process.env.DOCS_REVISION')===target)
+    }catch{
+      console.error('健康检查失败，尝试恢复旧镜像',job)
+      try{switchTo(previous)}catch{process.exitCode=1;return report('recovery',target)}
+      return report('rolledBack',target)
+    }
+    report('installed',target)
+  }catch{
+    console.error('更新失败：'+step,job)
+    if(once)process.exitCode=1
+    report('failed')
+  }
+}
+do{
+  try{const job=JSON.parse(docker(...bridge,'poll'));if(job)install(job)}
+  catch{console.error(new Date().toISOString(),'请检查 Docker、Compose 服务及更新桥。');if(once)process.exitCode=1}
+  if(!once)await wait(10000)
+}while(!once)

@@ -1,0 +1,24 @@
+name: sub2api-docs
+
+services:
+  docs:
+    build:
+      context: .
+      args:
+        DOCS_REVISION: ${DOCS_REVISION:-}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "${DOCS_UID:-1000}:${DOCS_GID:-1000}"
+    ports:
+      - "127.0.0.1:${DOCS_PORT:-8088}:8080"
+    volumes:
+      - ./html:/content
+      - ./.data/runtime:/data
+    environment:
+      TZ: Asia/Shanghai
+      DOCS_ADMIN: ${DOCS_ADMIN:?Run npm run setup first}
+      DOCS_PASSWORD: ${DOCS_PASSWORD:?Run npm run setup first}
+      SUB2API_API_BASE: ${SUB2API_API_BASE:-}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-}

@@ -1,0 +1,18 @@
+[Unit]
+Description=Documentation update worker
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=docs-deploy
+WorkingDirectory=/opt/docs
+ExecStart=/usr/bin/node scripts/updater.js
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
