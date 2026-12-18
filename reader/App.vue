@@ -89,7 +89,24 @@ function onKey(e){
   }
 }
 function refreshIdentity(e){if(e.key==='auth_token'||e.key===null)location.reload()}
+let layout,position
+function observeOpenLink(){
+  const frame=window.frameElement,link=frame?.parentElement?.querySelector(':scope > .custom-open-fab')
+  if(!link)return
+  const update=()=>{
+    const box=frame.getBoundingClientRect(),button=link.getBoundingClientRect()
+    const overlaps=button.width>0&&button.top<box.top+54&&button.bottom>box.top&&button.right>box.left+box.width/2
+    const style=document.documentElement.style
+    style.setProperty('--docs-host-right',overlaps?`${Math.max(0,Math.ceil(box.right-button.left))}px`:'0px')
+    style.setProperty('--docs-host-top',overlaps?`${Math.max(0,Math.ceil(button.bottom-box.top)-16)}px`:'0px')
+  }
+  layout=new ResizeObserver(update)
+  layout.observe(frame);layout.observe(link)
+  position=new MutationObserver(update)
+  position.observe(link,{attributes:true,attributeFilter:['style','class']})
+}
 onMounted(()=>{
+  if(embedded)observeOpenLink()
   document.documentElement.classList.add('docs-fixed-layout')
   narrow.addEventListener('change',resize)
   window.addEventListener('hashchange',navigate);window.addEventListener('keydown',onKey);window.addEventListener('storage',refreshIdentity)
@@ -103,6 +120,7 @@ onMounted(()=>{
     }).catch(()=>{})
 })
 onUnmounted(()=>{
+  layout?.disconnect();position?.disconnect()
   narrow.removeEventListener('change',resize)
   controller?.abort();window.removeEventListener('hashchange',navigate);window.removeEventListener('keydown',onKey);window.removeEventListener('storage',refreshIdentity)
 })

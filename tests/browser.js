@@ -10,7 +10,7 @@ async function setup(t,options){
   mkdirSync('.data',{recursive:true})
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome'})
   t.after(()=>browser.close())
-  const context=await browser.newContext({viewport:{width:1366,height:812}})
+  const context=await browser.newContext({viewport:{width:1366,height:812},locale:'zh-CN'})
   const page=await context.newPage()
   page.setDefaultTimeout(6000)
   const errors=[]
@@ -93,7 +93,38 @@ test('embedded reader tracks same-origin host and removes credentials, without d
   await expect(frame.locator('.nav-category-name').first()).toHaveText('开始使用')
   expect(await page.evaluate(()=>localStorage.getItem('auth_token'))).toBeNull()
 })
-test('new window with the same embedded URL restores the header without moving content',async t=>{
+test('direct navigation and stale new-window links follow Sub2API even after tab restoration',async t=>{
+  const {page,url}=await setup(t)
+  const host=await page.context().newPage()
+  await host.route(url+'/custom/docs',r=>r.fulfill({contentType:'text/html',body:'<a href="/docs/?lang=zh&theme=light&ui_mode=embedded&token=sample" target="_blank" rel="noopener noreferrer">Open</a>'}))
+  await host.goto(url+'/custom/docs')
+  await host.evaluate(()=>{localStorage.setItem('theme','dark');localStorage.setItem('sub2api_locale','en')})
+  await page.goto(url+'/docs/')
+  const popup=host.waitForEvent('popup')
+  await host.getByText('Open').click()
+  const tab=await popup
+  for(const view of [page,tab]){
+    await expect(view.locator('article h1')).toContainText('Welcome')
+    await expect(view.locator('html')).toHaveClass(/dark/)
+    await expect(view.locator('html')).toHaveAttribute('lang','en')
+    await expect(view).toHaveURL(url+'/docs/')
+  }
+  await tab.evaluate(()=>{
+    localStorage.setItem('theme','light');localStorage.setItem('sub2api_locale','zh-CN')
+    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))
+  })
+  for(const view of [page,tab]){
+    await expect(view.locator('article h1')).toContainText('欢迎')
+    await expect(view.locator('html')).not.toHaveClass(/dark/)
+  }
+  const fresh=await page.context().browser().newPage({locale:'fr-FR',colorScheme:'dark'})
+  await fresh.goto(url+'/docs/')
+  await expect(fresh.locator('article h1')).toContainText('Welcome')
+  await expect(fresh.locator('html')).toHaveClass(/dark/)
+  await fresh.emulateMedia({colorScheme:'light'})
+  await expect(fresh.locator('html')).not.toHaveClass(/dark/)
+})
+test('new windows keep their header; embedded content starts at the top without a gap',async t=>{
   const {page,url}=await setup(t)
   const src='/docs/?ui_mode=embedded&theme=dark&lang=en&token=sample'
   await page.route(url+'/host',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><body style="margin:0"><iframe style="display:block;width:100%;height:100dvh;border:0" src="${src}"></iframe><a style="position:fixed;top:8px;right:8px" href="${src}" target="_blank" rel="noopener">Open</a></body>`}))
@@ -115,11 +146,33 @@ test('new window with the same embedded URL restores the header without moving c
   for(const width of [1640,1024,375]){
     const size={width,height:760}
     await page.setViewportSize(size);await tab.setViewportSize(size)
-    for(const selector of ['#doc-content','article h1',width>760?'.search-box':'.mobile-bar']){
-      const box=await tab.locator(selector).boundingBox()
-      expect(box).not.toBeNull()
-      await expect.poll(()=>frame.locator(selector).boundingBox()).toEqual(box)
+    const header=width>760?64:54
+    await expect.poll(()=>frame.locator('#doc-content').evaluate(el=>el.getBoundingClientRect().top)).toBe(0)
+    await expect(frame.locator('#doc-content')).toHaveCSS('height','760px')
+    await expect(tab.locator('#doc-content')).toHaveCSS('height',`${760-header}px`)
+    await expect.poll(()=>tab.locator('#doc-content').evaluate(el=>el.getBoundingClientRect().top)).toBe(header)
+  }
+})
+test('mobile navigation covers the full viewport in the standalone and embedded reader',async t=>{
+  const {page,url}=await setup(t)
+  await page.route(url+'/custom/mobile',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body style="margin:0"><a class="custom-open-fab" style="position:absolute;right:8px;top:6px;width:96px;height:34px;z-index:2">Open</a><iframe style="width:100%;height:100dvh;border:0;display:block" src="/docs/"></iframe>'}))
+  for(const embedded of [false,true]){
+    await page.setViewportSize({width:430,height:932})
+    await page.goto(url+(embedded?'/custom/mobile':'/docs/'))
+    const view=embedded?page.frameLocator('iframe'):page
+    const sidebar=view.locator('.docs-sidebar')
+    if(embedded){
+      await expect(view.locator('.toc-toggle')).toBeVisible()
+      await expect.poll(()=>view.locator('.toc-toggle').evaluate(el=>el.getBoundingClientRect().right)).toBeLessThan(326)
     }
+    await view.locator('.mobile-menu').click()
+    for(const height of [932,540]){
+      await page.setViewportSize({width:430,height})
+      await expect.poll(()=>sidebar.boundingBox()).toEqual({x:0,y:0,width:300,height})
+      await expect(view.locator('.sidebar-close')).toBeInViewport()
+    }
+    await view.locator('.sidebar-backdrop').click({position:{x:400,y:200}})
+    await expect(sidebar).not.toBeInViewport()
   }
 })
 test('every page has a working outline in both languages, including short FAQs and narrow screens',async t=>{

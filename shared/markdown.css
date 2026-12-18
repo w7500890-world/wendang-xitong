@@ -884,13 +884,15 @@ html.docs-fixed-layout #main-header {
   .docs-sidebar {
     position: fixed;
     z-index: 70;
-    top: var(--docs-header-height);
+    top: 0;
     right: auto;
     bottom: 0;
     left: 0;
     width: min(300px, calc(100vw - 48px));
-    height: calc(100vh - var(--docs-header-height));
-    height: calc(100dvh - var(--docs-header-height));
+    height: 100vh;
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     align-self: auto;
     transform: translateX(-102%);
     transition: transform 180ms ease;
@@ -902,7 +904,7 @@ html.docs-fixed-layout #main-header {
 
   .sidebar-close {
     position: absolute;
-    top: 10px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
     right: 12px;
     display: inline-flex;
     width: 32px;

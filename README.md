@@ -10,7 +10,7 @@
 
 ## 部署
 
-准备 Git、Docker Engine 或 Docker Desktop、Docker Compose v2（支持 `--wait`）、Node.js 24.12 或更新版本。私有仓库需要主机已有读取权限。不要把凭据放在克隆地址、镜像或配置示例中。
+准备 Git、Docker Engine 或 Docker Desktop、Docker Compose v2（支持 `--wait`）、Node.js 24.12 或更新版本。仓库已公开，克隆和后台拉取更新均不需要 GitHub 凭据。不要把凭据放在克隆地址、镜像或配置示例中。
 
 ```sh
 git clone https://github.com/w7500890-world/wendang-xitong.git docs
@@ -59,7 +59,7 @@ TRUSTED_PROXY=172.30.211.30
 SUB2API_API_BASE=http://sub2api:8080/api/v1
 ```
 
-**阅读方式**：语言和主题取自 Sub2API 传入的 `lang`、`theme`、同源父页及 `sub2api_locale`、`theme` 存储，跟随主站切换，无独立开关。没有主站偏好时使用中文和系统配色。实际 iframe 隐藏页头并保留原布局；新窗口即使带 `ui_mode=embedded` 也显示完整的独立页头。后台「独立文档页名称」只控制该页头和文档标签页标题，不修改主站菜单、正文或语言。旧版 `settings.json` 的 `language` 会被忽略，下次正常保存设置时移除。
+**阅读方式**：同源直链和新窗口优先使用 Sub2API 保存的 `sub2api_locale` 和 `theme`，其次使用链接携带的 `lang`、`theme`。都没有时与主站一致：中文浏览器显示中文，其他语言显示英文，配色跟随系统。跨标签页切换、页面恢复或重新获得焦点时同步偏好。文档不会改写主站设置。实际 iframe 跟随菜单参数及父页变化，隐藏页头且不保留空白；新窗口即使带 `ui_mode=embedded` 也保留独立页头。手机导航抽屉覆盖整个可视高度。后台「独立文档页名称」只控制该页头和文档标签页标题，不修改主站菜单、正文或语言。
 
 独立页的「回到后台」使用同源 Sub2API `/api/v1/auth/me` 校验结果，管理员返回 `/admin/dashboard`，其他已登录用户返回 `/dashboard`。未登录时显示「登录」，通过主站登录后返回 `/docs/`。这与文档管理端的独立账号无关。
 

@@ -1,7 +1,6 @@
 * {box-sizing:border-box}
 :root {color-scheme:light;--docs-header-height:64px;--surface:#fff;--docs-blue:#0f766e;font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:var(--docs-canvas);color:var(--docs-ink)}
-/* Keep the header's space for Sub2API's floating link, without shifting the document. */
-.embedded #app {padding-top:var(--docs-header-height)}
+:root.embedded {--docs-header-height:0px}
 body,p,ul,h1,h2,h3 {margin:0}
 body {min-width:0}
 a {text-decoration:none;color:inherit}
@@ -38,7 +37,11 @@ svg {flex:none}
   margin:0;padding:16px;border:1px solid var(--docs-line);border-radius:8px;background:var(--surface);color:inherit;
   box-shadow:0 6px 24px #16292718
 }
-@media(max-width:1023px){.doc-meta,.mobile-bar {padding-right:40px}}
+@media(max-width:1023px){
+  .doc-meta,.mobile-bar {padding-right:calc(40px + var(--docs-host-right,0px))}
+  .toc-toggle {right:var(--docs-host-right,0px)}
+}
+@media(min-width:1024px){.right-toc {padding-top:var(--docs-host-top,0px)}}
 .article-column {outline:0;scrollbar-color:var(--docs-line) transparent}
 .article-column>.md-content,.article-column>.doc-pagination,.article-column>.doc-meta {max-width:850px}
 .doc-meta {min-height:22px}

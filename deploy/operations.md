@@ -20,11 +20,13 @@
 
 ## 后台更新
 
-1. 在部署机器上使用完整的 Git 克隆，`origin` 必须是 `https://github.com/w7500890-world/wendang-xitong.git`，分支 `main`。使用具备该私有仓库只读权限的凭据助手。以运行代理的系统账号先执行 `git ls-remote origin refs/heads/main`、`docker compose ps`，确认可无交互读取。保护主分支，严格审核可以发布 Web 和服务端代码的账号。
+1. 在部署机器上使用完整的 Git 克隆，`origin` 必须是 `https://github.com/w7500890-world/wendang-xitong.git`，分支 `main`。公开仓库支持匿名拉取，不需要 GitHub 账号或 Token。以运行代理的系统账号先执行 `git ls-remote origin refs/heads/main`、`docker compose ps`，确认可无交互读取。保护主分支，严格审核可以发布 Web 和服务端代码的账号。
 2. 在项目根目录前台运行 `npm run updater`。代理每 10 秒通过 Compose 在本地领取任务。Linux 可按实际部署账号、工作目录和 Node 路径调整 [systemd 示例](docs-updater.service)，安装到 `/etc/systemd/system/docs-updater.service` 后运行 `systemctl daemon-reload` 及 `systemctl enable --now docs-updater`。Windows 可在项目目录终端运行 `node scripts/updater.js`。同一项目只运行一个代理。代理需要 Docker 权限，等价于高权限宿主操作；不要把 Docker socket 或主机凭据挂进应用。
 3. 后台点击「检查更新」。查看完整目标提交，确认变更后 15 分钟内点击「安装更新」并再次输入管理密码。任务只接受已检查的 SHA，重新拉取发现分支前移会拒绝安装。远端不得倒退或改写当前版本的提交历史。
 4. 代理从目标提交导出代码，独立构建镜像，运行 npm 高危审计、Vue 生产构建和服务端测试，保存当前镜像标签与数据备份，随后短暂重建 docs 服务。备份和切换阶段暂停管理写操作；建议避开流量高峰。健康检查或版本检查失败时尝试回到旧镜像。刷新后台重新登录，检查当前提交、两份正文和访问记录。
 5. 更新不会切换宿主 Git 工作区，也不覆盖运行目录的正文、历史、日志、规则或 `.env`。安装后不要从旧工作区直接执行 `--build`。`Dockerfile`、`.dockerignore`、`.gitattributes`、Compose 或宿主代理发生变化时需人工审核和更新。代理日志只输出任务 ID、阶段和版本，不要向外提供含密钥的环境配置。
+
+**公开仓库不等于代理在线。** 只有源码压缩包或只运行应用容器时，没有宿主机进程领取任务。先核对 Git 历史包含当前运行提交，再从同一部署目录运行代理。用 `docker compose -f docker-compose.yml config --images docs` 确认输出为 `<项目名>-docs`，不能带固定版本标签。接入现有部署前请保留原镜像和编排备份。
 
 ## 独立备份
 
