@@ -1,4 +1,5 @@
 import test from 'node:test'
+import pkg from '../package.json' with {type:'json'}
 import assert from 'node:assert/strict'
 import { decodeJwt } from 'jose'
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
@@ -207,7 +208,7 @@ test('updates require agent, exclusive claim, exact confirmed revision and a val
   const {api,login,db}=await fixture(t,{revision});await login()
   const proxy=updates(db,revision)
   assert.equal((await api('update',{action:'check'})).status,503)
-  assert.equal((await proxy.status()).version,'1.11')
+  assert.equal((await proxy.status()).version,pkg.version.replace(/\.0$/, ''))
   assert.equal(await proxy.claim(),null)
   assert.equal((await api('update',{action:'check'})).status,200)
   const task=await proxy.claim();assert.equal(await proxy.claim(),null)

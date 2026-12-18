@@ -1,4 +1,5 @@
 import test from 'node:test'
+import pkg from '../package.json' with {type:'json'}
 import { chromium, expect } from '@playwright/test'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -323,7 +324,7 @@ test('admin uses the login session; history restore; dirty prevention; navigatio
   const dl=page.waitForEvent('download');await button('导出').click();expect((await dl).suggestedFilename()).toBe('access.csv')
   await menu('操作日志');await expect(page.getByText(/恢复 zh.md/)).toBeVisible()
   await menu('系统更新');await expect(page.getByText('宿主机更新服务未连接')).toBeVisible()
-  await expect(page.getByText('1.11',{exact:true})).toBeVisible()
+  await expect(page.getByText(pkg.version.replace(/\.0$/, ''),{exact:true})).toBeVisible()
   await button('退出登录').click();await expect(page.getByPlaceholder('请输入密码')).toBeVisible()
 })
 test('admin manages IP rules, mobile menu, dark mode and entry address',async t=>{
