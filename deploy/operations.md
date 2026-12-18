@@ -40,7 +40,7 @@
 
 **镜像自检**：执行 `node scripts/updater.js --check-image`。只读检查，不领取任务、不切换容器。成功时只输出 `<项目名>-docs`。Compose 同时列出 PostgreSQL 等依赖镜像是正常现象。检查失败时核对 `docker compose -f docker-compose.yml ps -q docs` 只有一个运行实例、项目与服务标签正确，且使用未指定版本标签的默认应用镜像。宿主机代理回归测试：`node --test scripts/updater.test.js`。
 
-旧代理若在「检查运行镜像」失败，请人工核对宿主机受保护文件的差异，更新到已审核的代理提交并只重启代理进程。应用容器不会自行更新宿主机脚本。自检通过后再从后台重新检查并确认安装。
+旧代理若在「检查运行镜像」失败，请人工核对宿主机受保护文件的差异，更新到已审核的代理提交并只重启代理进程。应用容器不会自行更新宿主机脚本。旧脚本不识别 `--check-image`，会直接开始轮询，务必在替换后再自检。通过后从后台重新检查并确认安装。
 
 ## 独立备份
 
@@ -85,7 +85,7 @@ SQL
 1. 记录 `docker compose exec -T docs node -p process.env.DOCS_REVISION`，停止更新代理，完成离线备份，旧目录保留不动。使用 `git clone` 在相邻新目录获取要部署的版本，核对仓库、提交、构建脚本和 Compose 差异。不要将私有文档再次提交到 Git。
 2. 在新目录先运行 `docker build --build-arg VERIFY_UPDATE=1 --build-arg DOCS_REVISION=$(git rev-parse HEAD) -t docs-reviewed:local .` 验证版本。确认后停旧服务，将旧 `.env`、`html/zh.md`、`html/en.md` 和 `.data/runtime/` 复制到新目录，检查权限并将新 `.env` 中 `DOCS_REVISION` 改为实际目标提交。不要复用过时的心跳与任务锁。
 3. 在新目录运行 `docker compose up -d --build --wait`。核对首页、英文页、管理登录、`/docs/healthz` 和容器提交号，确认后再将代理切换到新目录。严禁新旧实例同时写入同一数据路径。
-4. 后台更新已为旧镜像保留 `<项目名>-docs:rollback-<任务ID>` 标签。若须手工退回，先备份最新文件，停止代理和服务，核实 `docker compose config --images docs` 结果。默认项目可用 `docker tag sub2api-docs-docs:rollback-<任务ID> sub2api-docs-docs:latest`，然后 `docker compose up -d --no-build --pull never --force-recreate --wait docs`。手工升级时也可以切回原目录和已核验的旧镜像。回滚镜像不会自动倒退数据。
+4. 后台更新已为旧镜像保留 `<项目名>-docs:rollback-<任务ID>` 标签。若须手工退回，先备份最新文件并停止代理。服务仍在运行时用 `docker inspect --type container --format '{{.Config.Image}}' "$(docker compose ps -q docs)"` 核实唯一文档镜像；不要把 `config --images` 列出的依赖镜像作为回滚目标。停止文档服务后，默认项目可用 `docker tag sub2api-docs-docs:rollback-<任务ID> sub2api-docs-docs:latest`，然后 `docker compose up -d --no-build --pull never --force-recreate --wait docs`。手工升级时也可以切回原目录和已核验的旧镜像。回滚镜像不会自动倒退数据。
 5. 需要恢复文件时，先用 `tar -tzf` 核对可信备份内容，解到空目录，不要直接覆盖在线目录。自动包的 `content/` 对应 `html/`，`data/` 对应 `.data/runtime/`；手动包使用原目录结构。单份文档误改优先从后台「数据管理」恢复。整站恢复时先停服务并保留现状副本，再复制所需正文和业务数据，重启前确认权限及 `.env`，不要还原正在执行的任务状态。
 
 ## 排查
