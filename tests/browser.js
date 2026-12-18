@@ -2,10 +2,10 @@ import test from 'node:test'
 import { chromium, expect } from '@playwright/test'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fixture } from './fixture.js'
+import { fixture, identities } from './fixture.js'
 
-async function setup(t){
-  const f=await fixture(t)
+async function setup(t,options){
+  const f=await fixture(t,options)
   for(const language of ['zh','en'])copyFileSync(`html/${language}.md`,join(f.content,language+'.md'))
   mkdirSync('.data',{recursive:true})
   const browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'chrome'})
@@ -21,10 +21,18 @@ async function setup(t){
   const shot=name=>page.screenshot({path:`.data/${name}.png`,animations:'disabled'})
   const mobile=()=>page.setViewportSize({width:375,height:667})
   const fit=async()=>expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
-  async function signIn(){
+  async function signIn(remember=false){
     await page.goto(f.url+'/docs/admin/')
     await expect(page.getByPlaceholder('请输入账号')).toHaveValue('')
     await expect(page.getByPlaceholder('请输入密码')).toHaveValue('')
+    const checkbox=page.getByRole('checkbox',{name:'记住密码'})
+    await expect(checkbox).not.toBeChecked()
+    if(remember){
+      await expect(page.getByText('在此设备上保持登录 30 天')).toBeVisible()
+      await shot('login')
+      await page.getByText('记住密码',{exact:true}).click()
+      await expect(checkbox).toBeChecked()
+    }
     await page.getByPlaceholder('请输入账号').fill(f.account)
     await page.getByPlaceholder('请输入密码').fill(f.password)
     await button('登录').click()
@@ -53,7 +61,7 @@ test('standalone reader follows Sub2API across tabs, preserves chapters and fits
   await expect(page.locator('article h1')).toContainText('下载')
   await host.evaluate(()=>{localStorage.setItem('sub2api_locale','en-US');localStorage.setItem('theme','dark')})
   await expect(page.locator('article h1')).toContainText('Download')
-  await expect(page.locator('#main-header .login')).toHaveText('Sign in')
+  await expect(page.locator('#main-header .login')).toHaveText('Sign In')
   await expect(page.locator('.nav-category-name').last()).toHaveText('Connecting to models')
   await expect(page.locator('html')).toHaveClass(/dark/)
   await page.reload()
@@ -89,7 +97,7 @@ test('new window with the same embedded URL restores the header without moving c
   const {page,url}=await setup(t)
   const src='/docs/?ui_mode=embedded&theme=dark&lang=en&token=sample'
   await page.route(url+'/host',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><body style="margin:0"><iframe style="display:block;width:100%;height:100dvh;border:0" src="${src}"></iframe><a style="position:fixed;top:8px;right:8px" href="${src}" target="_blank" rel="noopener">Open</a></body>`}))
-  await page.context().route(url+'/api/v1/auth/me',route=>route.fulfill({json:{data:{id:42}}}))
+  await page.context().route(url+'/api/v1/auth/me',route=>route.fulfill({json:{code:0,data:{id:42,status:'active',role:'user'}}}))
   await page.goto(url+'/host')
   const frame=page.frameLocator('iframe')
   await expect(frame.locator('article h1')).toContainText('Welcome')
@@ -99,7 +107,8 @@ test('new window with the same embedded URL restores the header without moving c
   const tab=await opened
   await expect(tab.locator('article h1')).toContainText('Welcome')
   await expect(tab.locator('#main-header .brand')).toBeVisible()
-  await expect(tab.locator('#main-header .login')).toHaveText('Dashboard')
+  await expect(tab.locator('#main-header .login')).toHaveText('Back to Console')
+  await expect(tab.locator('#main-header .login')).toHaveAttribute('href','/dashboard')
   await expect(tab.locator('#main-header button')).toHaveCount(0)
   await expect(tab.locator('html')).toHaveClass(/dark/)
   await expect(tab).toHaveURL(url+'/docs/')
@@ -111,6 +120,115 @@ test('new window with the same embedded URL restores the header without moving c
       expect(box).not.toBeNull()
       await expect.poll(()=>frame.locator(selector).boundingBox()).toEqual(box)
     }
+  }
+})
+test('every page has a working outline in both languages, including short FAQs and narrow screens',async t=>{
+  const {page,url,shot,mobile,fit}=await setup(t)
+  const outline=page.locator('.right-toc'),entries=outline.locator('nav a')
+  for(const locale of ['zh','en']){
+    await page.setViewportSize({width:1536,height:782})
+    await page.goto(url+'/docs/?lang='+locale)
+    await expect(outline).toBeVisible()
+    const pages=await page.locator('.docs-page-list a').evaluateAll(nodes=>nodes.map(a=>a.hash))
+    expect(pages.length).toBe(4)
+    for(const [i,hash] of pages.entries()){
+      await page.evaluate(hash=>{location.hash=hash},hash)
+      await expect(page.locator('.docs-page-list [aria-current]')).toHaveAttribute('href',hash)
+      await expect(entries).toHaveCount([1,5,4,2][i])
+      await expect(outline.locator('.back-to-top')).toBeVisible()
+      expect(await entries.evaluateAll(links=>links.every(link=>{
+        const id=new URLSearchParams(link.hash.slice(1)).get('section')
+        return document.querySelector('article').contains(document.getElementById(id))
+      }))).toBe(true)
+    }
+    await expect(entries.first()).toContainText(locale==='zh'?'没有反应':'Nothing happens')
+    await entries.last().click()
+    await expect(entries.last()).toHaveAttribute('aria-current','location')
+    await expect(page).toHaveURL(/section=/)
+    await shot('faq-'+locale)
+    await outline.locator('.back-to-top').click()
+    await expect(page).not.toHaveURL(/section=/)
+    await mobile();await fit()
+    await expect(outline).toBeHidden()
+    await page.locator('.toc-toggle').click()
+    await expect(entries.last()).toBeInViewport()
+    await shot('faq-mobile-'+locale)
+    await entries.last().click()
+    await expect(outline).toBeHidden()
+    await expect(page).toHaveURL(/section=/)
+    await page.setViewportSize({width:1024,height:768})
+    await expect(outline).toBeVisible()
+    await expect(entries.last()).toHaveAttribute('aria-current','location')
+  }
+})
+test('return link uses the verified Sub2API role, not menu parameters',async t=>{
+  const {page,url}=await setup(t)
+  const button=page.locator('#main-header .login')
+  await page.route(url+'/api/v1/auth/me',route=>route.fulfill({json:{code:0,data:{id:42,status:'active',role:'admin'}}}))
+  await page.goto(url+'/docs/?lang=zh&token=sample&role=user')
+  await expect(button).toHaveText('回到后台')
+  await expect(button).toHaveAttribute('href','/admin/dashboard')
+  await expect(button).toHaveCSS('height','36px')
+  await expect(button).toHaveCSS('border-radius','12px')
+  await page.route(url+'/api/v1/auth/me',route=>route.fulfill({status:401,json:{}}))
+  await page.goto(url+'/docs/?lang=zh&token=bad&role=admin')
+  await expect(button).toHaveText('登录')
+  await expect(button).toHaveAttribute('href','/login?redirect=/docs/')
+})
+test('remembered device works after reopening and logout revokes an older cookie',async t=>{
+  const {page,url,signIn}=await setup(t)
+  await signIn(true)
+  const state=await page.context().storageState()
+  const session=state.cookies.find(c=>c.name==='docs_desk')
+  expect(session.httpOnly).toBe(true)
+  expect(session.path).toBe('/docs/admin/api')
+  expect(session.expires-Date.now()/1000).toBeGreaterThan(2591900)
+  const browser=page.context().browser()
+  await page.context().close()
+  const reopen=async()=>{
+    const tab=await browser.newPage({storageState:state})
+    await tab.goto(url+'/docs/admin/')
+    return tab
+  }
+  const restored=await reopen()
+  await expect(restored.getByText('访问概况')).toBeVisible()
+  await restored.getByRole('button',{name:'退出登录'}).click()
+  await expect(restored.getByPlaceholder('请输入账号')).toHaveValue('')
+  const expired=await reopen()
+  await expect(expired.getByRole('checkbox',{name:'记住密码'})).not.toBeChecked()
+  await expect(expired.getByPlaceholder('请输入密码')).toHaveValue('')
+})
+test('remembered admin works menu to direct and back, rechecks account changes and synchronizes logout',async t=>{
+  const {page,url,account,password}=await setup(t,{base:await identities(t)})
+  const menu=await page.context().newPage(),frame=menu.frameLocator('iframe')
+  const direct=url+'/docs/admin/',parent=url+'/custom/desk'
+  await menu.route(parent,r=>r.fulfill({contentType:'text/html',body:`<div style="position:relative;width:100%"><iframe style="width:100%;height:650px;border:0" src="${direct}?ui_mode=embedded&token=alice"></iframe><a class="custom-open-fab" style="position:absolute;right:10px;top:10px;width:120px;height:36px">Open</a></div>`}))
+  await menu.goto(url+'/healthz')
+  const switchTo=id=>menu.evaluate(id=>localStorage.setItem('auth_token',id),id)
+  await switchTo('alice')
+  for(const fromMenu of [true,false]){
+    const from=fromMenu?frame:page,other=fromMenu?page:frame
+    if(fromMenu)await menu.goto(parent)
+    else await page.goto(direct)
+    await from.getByPlaceholder('请输入账号').fill(account)
+    await from.getByPlaceholder('请输入密码').fill(password)
+    await from.getByText('记住密码',{exact:true}).click()
+    await from.getByRole('button',{name:'登录',exact:true}).click()
+    await expect(from.getByText('访问概况')).toBeVisible()
+    if(fromMenu)await page.goto(direct)
+    else await menu.goto(parent)
+    await expect(other.getByText('访问概况')).toBeVisible()
+    expect(menu.frames()[1].url()).toBe(direct)
+    await switchTo('bob')
+    for(const view of [page,frame])await expect(view.getByPlaceholder('请输入密码')).toHaveValue('')
+    await switchTo('alice-renewed')
+    for(const view of [page,frame])await expect(view.getByText('访问概况')).toBeVisible()
+    await menu.setViewportSize({width:fromMenu?390:1280,height:760})
+    await frame.getByRole('button',{name:'退出登录'}).click({trial:true})
+    await other.getByRole('button',{name:'退出登录'}).click()
+    for(const view of [page,frame])await expect(view.getByPlaceholder('请输入账号')).toHaveValue('')
+    expect((await page.context().cookies()).some(c=>c.name==='docs_desk')).toBe(false)
+    await switchTo('alice')
   }
 })
 test('admin writes only after verification; history restore; dirty prevention; navigation and logout',async t=>{

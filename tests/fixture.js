@@ -3,12 +3,21 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import { makeServer } from '../server/http.js'
 
 export async function listen(t,server){
   server.listen(0,'127.0.0.1');await once(server,'listening')
   t.after(()=>new Promise(done=>{server.close(done);server.closeAllConnections()}))
   return `http://127.0.0.1:${server.address().port}`
+}
+export async function identities(t){
+  const url=await listen(t,createServer((req,res)=>{
+    const token=req.headers.authorization?.split(' ')[1]
+    if(req.url!=='/api/v1/auth/me'||!['alice','alice-renewed','bob'].includes(token))return res.writeHead(401).end()
+    res.end(JSON.stringify({code:0,data:{id:token==='bob'?2:1,status:'active'}}))
+  }))
+  return url+'/api/v1'
 }
 export async function fixture(t,options={}){
   const root=mkdtempSync(join(tmpdir(),'docs-test-'))

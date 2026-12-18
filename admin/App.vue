@@ -1,9 +1,9 @@
 <script setup>
-import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, watchEffect } from 'vue'
-import { ElConfigProvider,ElMenu,ElMenuItem,ElMessageBox,ElMenuItemGroup,ElSkeleton } from 'element-plus'
+import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, watch, watchEffect } from 'vue'
+import { ElCheckbox,ElConfigProvider,ElMenu,ElMenuItem,ElMessageBox,ElMenuItemGroup,ElSkeleton } from 'element-plus'
 import zh from 'element-plus/es/locale/lang/zh-cn'
 import { Reading, Document, Files, User, Lock, Histogram, Setting, List, View, SwitchButton, Sunny, Moon, Fold, Expand, UploadFilled, Refresh, Link } from '@element-plus/icons-vue'
-import { account, api, failure } from './api.js'
+import { account, api, canRemember, clearSession, failure, observeSession } from './api.js'
 const Reports=defineAsyncComponent(()=>import('./Reports.vue'))
 
 const Content=defineAsyncComponent(()=>import('./Content.vue'))
@@ -21,6 +21,7 @@ const menu=ref()
 const mobile=ref(narrow.matches),hidden=ref(mobile.value),refresh=ref(0),dirty=ref(false),page=ref('report')
 const active=computed(()=>sections.flatMap(x=>x.items).find(x=>x[0]===page.value))
 const ready=ref(false),username=ref(''),password=ref(''),busy=ref(false),loginError=ref('')
+const remember=ref(false)
 const dark=ref((localStorage.getItem('docs_console_theme')||localStorage.getItem('theme'))==='dark')
 watchEffect(()=>{
   document.documentElement.classList.toggle('dark',dark.value)
@@ -41,21 +42,52 @@ async function login(){
   if(busy.value)return
   busy.value=true;loginError.value=''
   try{
-    const data=await api('login',{account:username.value.trim(),password:password.value})
-    account.value=data.account;username.value='';page.value='report';dirty.value=false
+    const data=await api('login',{account:username.value.trim(),password:password.value,remember:remember.value})
+    account.value=data.account;username.value='';remember.value=false;page.value='report';dirty.value=false
   }catch(e){loginError.value=e.message}finally{busy.value=false;password.value=''}
 }
 async function logout(){
   if(!await discard())return
-  try{await api('logout',{});account.value='';dirty.value=false;hidden.value=mobile.value}catch(e){failure(e)}
+  try{await api('logout',{});clearSession();dirty.value=false;hidden.value=mobile.value}catch(e){failure(e)}
 }
 function resize(){mobile.value=hidden.value=narrow.matches}
 function beforeLeave(event){if(dirty.value){event.preventDefault();event.returnValue=''}}
-onMounted(async()=>{
-  narrow.addEventListener('change',resize);window.addEventListener('beforeunload',beforeLeave)
-  try{account.value=(await api('session')).account}catch(e){if(e.message!=='请重新登录')loginError.value=e.message}finally{ready.value=true}
+watch(account,value=>{
+  if(!value){dirty.value=false;hidden.value=mobile.value;password.value='';username.value='';remember.value=false;page.value='report'}
 })
-onUnmounted(()=>{narrow.removeEventListener('change',resize);window.removeEventListener('beforeunload',beforeLeave)})
+let stop,layout,attempt=0
+function observeMenuButton(){
+  const frame=window.frameElement,link=frame?.parentElement?.querySelector(':scope > .custom-open-fab')
+  if(!link)return
+  layout=new ResizeObserver(()=>{
+    const box=frame.getBoundingClientRect(),button=link.getBoundingClientRect(),root=document.documentElement
+    const overlap=button.width>0&&button.left<box.right&&button.bottom>box.top
+    root.classList.toggle('host-link',overlap)
+    if(!overlap)return
+    root.style.setProperty('--host-right',`${Math.ceil(box.right-button.left)+8}px`)
+    root.style.setProperty('--host-top',`${Math.ceil(button.bottom-box.top)+8}px`)
+  })
+  layout.observe(frame);layout.observe(link)
+}
+async function restore(){
+  const current=++attempt
+  loginError.value=''
+  try{
+    const data=await api('session')
+    if(current===attempt)account.value=data.account
+  }catch(e){
+    if(current!==attempt)return
+    clearSession();dirty.value=false
+    if(e.message!=='请重新登录')loginError.value=e.message
+  }finally{if(current===attempt)ready.value=true}
+}
+onMounted(async()=>{
+  observeMenuButton()
+  narrow.addEventListener('change',resize);window.addEventListener('beforeunload',beforeLeave)
+  stop=observeSession(restore)
+  await restore()
+})
+onUnmounted(()=>{stop?.();layout?.disconnect();narrow.removeEventListener('change',resize);window.removeEventListener('beforeunload',beforeLeave)})
 </script>
 <template>
   <el-config-provider :locale="zh">
@@ -66,6 +98,10 @@ onUnmounted(()=>{narrow.removeEventListener('change',resize);window.removeEventL
         <h1>管理员登录</h1>
         <el-form-item label="管理账号"><el-input v-model="username" :prefix-icon="User" autocomplete="username" placeholder="请输入账号" maxlength="64"/></el-form-item>
         <el-form-item label="管理密码"><el-input v-model="password" :prefix-icon="Lock" type="password" autocomplete="current-password" placeholder="请输入密码" show-password/></el-form-item>
+        <div v-if="canRemember" class="remember">
+          <el-checkbox v-model="remember" :disabled="busy" aria-describedby="device-term">记住密码</el-checkbox>
+          <small id="device-term">在此设备上保持登录 30 天</small>
+        </div>
         <el-alert v-if="loginError" type="error" :title="loginError" :closable="false"/>
         <el-button native-type="submit" type="primary" :loading="busy" :disabled="!username.trim()||!password">登录</el-button>
       </el-form>

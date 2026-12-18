@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { store, check, limit, langs, Problem } from './files.js'
+import { store, check, digest, limit, langs, Problem } from './files.js'
 import { adminAuth, upstream } from './auth.js'
 import { journal } from './records.js'
 import { updates } from './updates.js'
@@ -33,9 +33,9 @@ function asset(res,dist,side,path){
 }
 export function makeServer({content,data,dist,account,password,proxy,base,revision=''}){
   const verifyUser=upstream(base)
-  const auth=adminAuth(account,password,proxy)
   const files=store(content,data,verifyUser)
   const {settings}=files
+  const auth=adminAuth(account,password,proxy,data,()=>settings.slug)
   const records=journal(data,settings)
   const updater=updates(data,revision)
   const health=()=>langs.every(lang=>files.read(lang).size>0)
@@ -53,7 +53,9 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
     res.setHeader('X-Frame-Options','SAMEORIGIN')
     const prefix='/'+settings.slug
     if(get && (path==='/docs' || path===prefix)){
-      res.writeHead(308,{Location:'./'+path.slice(1)+'/'+new URL(req.url,'http://localhost').search});return res.end()
+      if(path===prefix){searchParams.delete('token');searchParams.delete('src_url')}
+      const query=searchParams.toString()
+      res.writeHead(308,{Location:'./'+path.slice(1)+'/'+(query?'?'+query:'')});return res.end()
     }
     if(get && path==='/healthz'){check(health(),'检查失败',503);return json({ok:true})}
     if(get && path==='/config.json')return json({name:settings.name,restricted:settings.restricted})
@@ -91,7 +93,25 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
         (origin===`https://${req.headers.host}`||(origin===`http://${req.headers.host}`&&req.headers['x-forwarded-proto']!=='https')),'来源校验失败',403)
     }
     const login=!get && op==='login'
-    check(login||auth.valid(req),'请重新登录',401)
+    const embedded=req.headers['x-docs-embedded']==='1'
+    async function binding(remember){
+      const bearer=req.headers.authorization
+      if(!bearer){
+        check(!embedded||!remember,'请重新登录 Sub2API 后重试',401)
+        return embedded?'frame':''
+      }
+      // Only the configured upstream can associate different tokens with one user.
+      // With no upstream, pin to the current token without storing it or trusting its claims.
+      if(remember && verifyUser)return 'user:'+await verifyUser(req,ip)
+      return (remember?'device:':embedded?'frame:':'tab:')+digest(bearer)
+    }
+    let scope=''
+    if(!login){
+      const previous=auth.session(req)
+      check(previous,'请重新登录',401)
+      scope=await binding(previous.remember)
+      check(auth.valid(req,scope),'请重新登录',401)
+    }
     const match=op.match(/^documents\/(zh|en)$/)
     if(get){
       if(op==='session')return json({account:auth.account})
@@ -111,14 +131,20 @@ export function makeServer({content,data,dist,account,password,proxy,base,revisi
       throw new Problem(404,'不存在')
     }
     const input=await body(req)
-    if(!login)check(auth.valid(req),'请重新登录',401)
+    if(!login)check(auth.valid(req,scope),'请重新登录',401)
     if(op==='logout'){auth.issue(req,res,false);audit('退出登录');return json({ok:true})}
     if(op==='update'&&input.action==='check'){
       const state=updater.enqueue('check');audit('检查更新');return json(state)
     }
     try{auth.verify(ip,login?input.account:auth.account,input.password)}
     catch(e){if(e.status!==429)audit(login?'登录失败':'操作验证失败',403);throw e}
-    if(login){auth.issue(req,res,true);audit('登录');return json({account:auth.account})}
+    if(login){
+      const remember=input.remember===true
+      const loginScope=await binding(remember)
+      check(prefix==='/'+settings.slug,'请重新登录',401)
+      auth.issue(req,res,true,remember,loginScope)
+      audit(remember?'登录 · 保持登录 30 天':'登录');return json({account:auth.account})
+    }
     check(!['backup','switching'].includes(updater.status().phase),'系统正在备份或切换版本，请稍后重试',409)
     if(match){
       const doc=files.publish(match[1],input)

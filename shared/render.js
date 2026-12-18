@@ -1,6 +1,42 @@
 import MarkdownIt from 'markdown-it'
 import { footnotesPlugin, buildDocumentModel, routeHash } from './model.js'
 
+function pageOutline(area,page){
+  const used=new Set(Array.from(area.querySelectorAll('[id]'),el=>el.id))
+  const toc=[]
+  function anchor(el,title){
+    const base=title.toLowerCase().replace(/[^\w\u3400-\u9fff-]+/g,'-').replace(/-+/g,'-').replace(/^-|-$/g,'')||'section'
+    let id=base,n=1
+    while(used.has(id))id=base+'-'+(++n)
+    used.add(id);el.id=id
+  }
+  function include(el,title){
+    if(!title)return
+    if(!el.id)anchor(el,title)
+    el.dataset.toc=''
+    toc.push({id:el.id,title})
+  }
+  for(const h of area.querySelectorAll('h1,h2,h3,h4,h5,h6')){
+    const title=h.textContent.trim()
+    anchor(h,title)
+    if(!h.matches('h1,h2') && !h.closest('.footnotes'))include(h,title)
+  }
+  // FAQs and install guides often use bold lead-ins rather than headings.
+  if(!toc.length){
+    for(const block of area.querySelectorAll(':scope > p, :scope > ul > li, :scope > ol > li')){
+      const lead=block.querySelector(':scope > p:first-child')||block
+      const first=lead.firstChild
+      if(first?.nodeName==='STRONG')include(block,first.textContent.trim().replace(/[：:]$/,''))
+    }
+  }
+  if(!toc.length){
+    let target=area.querySelector('h1')||area.firstElementChild
+    if(!target){target=document.createElement('h1');target.textContent=page.title;area.append(target)}
+    include(target,page.title)
+  }
+  return toc
+}
+
 export function parseDocument(source, language) {
   const text=(zh,en)=>language==='en'?en:zh
   const parser=new MarkdownIt({html:false,linkify:true,typographer:true}).use(footnotesPlugin,text)
@@ -17,14 +53,7 @@ export function parseDocument(source, language) {
     if(heading && heading.textContent.trim()===page.title){
       const h1=document.createElement('h1'); h1.append(...heading.childNodes); heading.replaceWith(h1)
     }
-    const used=new Set(), toc=[]
-    for(const h of area.querySelectorAll('h1,h2,h3')){
-      const base=h.textContent.trim().toLowerCase().replace(/[^\w\u3400-\u9fff-]+/g,'-').replace(/-+/g,'-').replace(/^-|-$/g,'')||'section'
-      let id=base, n=1
-      while(used.has(id)) id=base+'-'+(++n)
-      used.add(id); h.id=id
-      if(h.tagName==='H3'&&!h.closest('.footnotes')) toc.push({id,title:h.textContent})
-    }
+    const toc=pageOutline(area,page)
     for(const link of area.querySelectorAll('a[href]')){
       if(link.hash && link.getAttribute('href').startsWith('#')){
         try {const id=decodeURIComponent(link.hash.slice(1)); if(area.querySelector('#'+CSS.escape(id)))link.href=routeHash(page.id,id)} catch { /* invalid anchor */ }

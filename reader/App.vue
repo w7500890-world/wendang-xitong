@@ -1,24 +1,39 @@
 <script setup>
 import { ref, computed, shallowRef, watch, nextTick, onMounted, onUnmounted, watchEffect } from 'vue'
-import { Menu, X, Search, House, ChevronRight, ArrowUp, ArrowLeft, ArrowRight, RotateCw } from '@lucide/vue'
+import { Menu, X, Search, House, ChevronRight, ArrowUp, ArrowLeft, ArrowRight, RotateCw, ListTree } from '@lucide/vue'
 import { embedded, lang, t, siteToken } from '../shared/appearance.js'
 import { parseDocument, copyCode } from '../shared/render.js'
 import { readRoute, routeHash } from '../shared/model.js'
 
 const model=shallowRef(), index=ref(0), query=ref(''), open=ref(false), article=ref(), scroller=ref(), search=ref()
-const active=ref(''), error=ref(''), busy=ref(true), top=ref(0), brand=ref('灵VAI'), signedIn=ref(false)
+const active=ref(''), error=ref(''), busy=ref(true), top=ref(0), brand=ref('灵VAI'), dashboard=ref('')
+const narrow=matchMedia('(max-width:1023px)'), compact=ref(narrow.matches), outline=ref()
+const outlineLabel=computed(()=>t('本页目录','On this page'))
+function resize(){compact.value=narrow.matches}
 const current=computed(()=>model.value?.pages[index.value])
 const view=computed(()=>current.value && model.value.render(current.value))
 const groups=computed(()=>model.value?.categories.map(group=>({...group,pages:group.pages.filter(p=>p.searchText.includes(query.value.trim().toLocaleLowerCase()))})).filter(group=>group.pages.length))
 const adjacent=computed(()=>[model.value?.pages[index.value-1],model.value?.pages[index.value+1]])
-let sequence=0, controller, previous
+let sequence=0, controller, previous, anchorTop
 watchEffect(()=>{document.title=`${current.value?.title||t('文档','Documentation')} · ${brand.value}`})
 watch(open,show=>document.body.classList.toggle('sidebar-open',show))
 function track(){
   if(!scroller.value||!article.value)return
   top.value=scroller.value.scrollTop
+  if(top.value===anchorTop)return
+  anchorTop=undefined
   const threshold=scroller.value.getBoundingClientRect().top+40
-  active.value=[...article.value.querySelectorAll('h3')].findLast(h=>h.getBoundingClientRect().top<=threshold)?.id||''
+  active.value=[...article.value.querySelectorAll('[data-toc]')].findLast(h=>h.getBoundingClientRect().top<=threshold)?.id||view.value.toc[0]?.id
+}
+function backToTop(){
+  if(compact.value)outline.value?.hidePopover()
+  if(readRoute().sectionId)history.replaceState(null,'',routeHash(current.value.id))
+  anchorTop=undefined
+  scroller.value.scrollTo(0,0);track()
+}
+function selectSection(event){
+  if(compact.value)outline.value?.hidePopover()
+  if(location.hash===event.currentTarget.hash)void navigate()
 }
 async function navigate(){
   if(!model.value)return
@@ -26,9 +41,13 @@ async function navigate(){
   const route=readRoute()
   index.value=Math.max(0,model.value.pages.findIndex(p=>p.id===route.pageId))
   await nextTick()
-  const target=route.sectionId && document.getElementById(route.sectionId)
-  if(target && article.value?.contains(target))target.scrollIntoView({block:'start'})
-  else scroller.value?.scrollTo(0,0)
+  const target=route.sectionId && article.value?.querySelector('#'+CSS.escape(route.sectionId))
+  anchorTop=undefined
+  if(target){
+    target.scrollIntoView({block:'start'})
+    // Short pages can have several sections at the same scroll position.
+    if(target.hasAttribute('data-toc')){active.value=target.id;anchorTop=scroller.value.scrollTop}
+  }else scroller.value?.scrollTo(0,0)
   track()
 }
 async function load(){
@@ -72,19 +91,26 @@ function onKey(e){
 function refreshIdentity(e){if(e.key==='auth_token'||e.key===null)location.reload()}
 onMounted(()=>{
   document.documentElement.classList.add('docs-fixed-layout')
+  narrow.addEventListener('change',resize)
   window.addEventListener('hashchange',navigate);window.addEventListener('keydown',onKey);window.addEventListener('storage',refreshIdentity)
   void load()
   if(!embedded && siteToken())fetch('/api/v1/auth/me',{headers:{Authorization:'Bearer '+siteToken()},redirect:'error',credentials:'omit'})
-    .then(r=>r.ok?r.json():null).then(body=>signedIn.value=!!body?.data?.id).catch(()=>{})
+    .then(r=>r.ok?r.json():null).then(body=>{
+      const user=body?.data
+      if(body?.code===0 && Number.isSafeInteger(user?.id) && user.id>0 && user.status==='active'){
+        dashboard.value=user.role==='admin'?'/admin/dashboard':'/dashboard'
+      }
+    }).catch(()=>{})
 })
 onUnmounted(()=>{
+  narrow.removeEventListener('change',resize)
   controller?.abort();window.removeEventListener('hashchange',navigate);window.removeEventListener('keydown',onKey);window.removeEventListener('storage',refreshIdentity)
 })
 </script>
 <template>
   <header id="main-header" v-if="!embedded"><div>
     <a class="brand" href="./"><img src="./logo.svg" alt="" width="34" height="34">{{brand}}</a>
-    <a class="login" target="_top" :href="signedIn?'/dashboard':'/login?redirect='+encodeURIComponent('/docs/')">{{signedIn?t('回到控制台','Dashboard'):t('登录','Sign in')}}</a>
+    <a class="login" :href="dashboard||'/login?redirect=/docs/'">{{dashboard?t('回到后台','Back to Console'):t('登录','Sign In')}}</a>
   </div></header>
   <div id="doc-content" :aria-busy="busy">
     <div v-if="error" class="load-error" role="alert">{{error}}<button @click="load"><RotateCw :size="14"/>{{t('重试','Retry')}}</button></div>
@@ -101,14 +127,19 @@ onUnmounted(()=>{
       <button class="sidebar-backdrop" :aria-label="t('收起导航','Dismiss menu')" @click="open=false"></button>
       <main class="docs-main">
         <div class="mobile-bar"><button class="mobile-menu" :aria-expanded="open" :aria-label="t('打开导航','Open menu')" @click="open=true"><Menu :size="18"/></button><div class="mobile-breadcrumbs"><span>{{t('文档','Docs')}}</span><ChevronRight :size="14"/><span>{{current.title}}</span></div></div>
-        <button v-if="top>300" class="back-to-top back-to-top-mobile" :aria-label="t('回到顶部','Back to top')" @click="scroller.scrollTo(0,0)"><ArrowUp :size="17"/></button>
-        <div class="docs-main-grid" :class="{'no-toc':!view.toc.length}">
+        <button v-if="compact" class="toc-toggle" popovertarget="page-outline" :title="outlineLabel" :aria-label="outlineLabel"><ListTree :size="18"/></button>
+        <button v-if="top>300" class="back-to-top back-to-top-mobile" :aria-label="t('回到顶部','Back to top')" @click="backToTop"><ArrowUp :size="17"/></button>
+        <div class="docs-main-grid">
           <div ref="scroller" class="article-column" tabindex="0" @scroll.passive="track">
             <div class="doc-meta"><nav class="breadcrumbs"><a :href="routeHash(model.pages[0].id)" :aria-label="t('首页','Home')"><House :size="14"/></a><ChevronRight :size="12"/><a :href="routeHash(current.category.pages[0].id)">{{current.category.title}}</a><ChevronRight :size="12"/><span>{{current.title}}</span></nav></div>
             <article ref="article" class="md-content" aria-live="polite" @click="copyCode($event,lang)" v-html="view.html"></article>
             <nav class="doc-pagination"><template v-for="(p,i) in adjacent" :key="i"><a v-if="p" :class="['doc-page-link',i?'next':'prev']" :href="routeHash(p.id)"><span class="doc-page-direction"><ArrowLeft v-if="!i" :size="13"/>{{i?t('下一篇','Next'):t('上一篇','Previous')}}<ArrowRight v-if="i" :size="13"/></span><strong class="doc-page-title">{{p.title}}</strong></a></template></nav>
           </div>
-          <aside v-if="view.toc.length" class="right-toc"><p class="right-toc-title">{{t('本页目录','On this page')}}</p><nav><a v-for="s in view.toc" :key="s.id" class="level-3" :href="routeHash(current.id,s.id)" :aria-current="active===s.id?'location':undefined">{{s.title}}</a></nav><button class="back-to-top" @click="scroller.scrollTo(0,0)"><ArrowUp :size="14"/>{{t('回到顶部','Back to top')}}</button></aside>
+          <aside id="page-outline" ref="outline" class="right-toc" :popover="compact?'auto':null" :aria-label="outlineLabel">
+            <p class="right-toc-title">{{outlineLabel}}</p>
+            <nav><a v-for="s in view.toc" :key="s.id" :href="routeHash(current.id,s.id)" :aria-current="active===s.id?'location':undefined" @click="selectSection">{{s.title}}</a></nav>
+            <button class="back-to-top" @click="backToTop"><ArrowUp :size="14"/>{{t('回到顶部','Back to top')}}</button>
+          </aside>
         </div>
       </main>
     </div>

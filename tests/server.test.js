@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { fixture, listen } from './fixture.js'
+import { fixture, identities, listen } from './fixture.js'
+import { adminAuth } from '../server/auth.js'
 import { normalizeIP, parseTarget, store } from '../server/files.js'
 import { updates } from '../server/updates.js'
 
@@ -14,10 +15,76 @@ test('admin APIs require a valid session, same-origin requests and password for 
   assert.equal((await api('login',{account,password},{'X-Docs-Request':''})).status,403)
   const signed=await login();assert.equal(signed.status,200)
   assert.match(signed.headers.get('set-cookie'),/HttpOnly; SameSite=Strict/)
+  assert.doesNotMatch(signed.headers.get('set-cookie'),/Max-Age|Expires/i)
   for(const path of ['documents/zh','settings','rules','update'])assert.equal((await api(path,{password:'incorrect',action:'install'})).status,403)
   assert.equal((await api('logout',{})).status,200)
   assert.equal((await api('session')).status,401)
   for(const path of ['/.env','/docs/md.md','/docs/.data/runtime/settings.json','/docs/records.ndjson','/docs/admin/api/../history/old.md'])assert.equal((await fetch(url+path)).status,404)
+})
+test('remembered login survives a restart, is bound to credentials and entry, and is revocable',async t=>{
+  const {api,account,password,cookie,data,url}=await fixture(t)
+  const saved=await api('login',{account,password,remember:true},{origin:url.replace('http:','https:'),'x-forwarded-proto':'https'})
+  assert.equal(saved.status,200)
+  assert.match(saved.headers.get('set-cookie'),/HttpOnly; SameSite=Strict; Secure; Max-Age=2592000/)
+  const original=cookie(),req={headers:{cookie:original}}
+  const restored=(secret=password,slug='admin')=>adminAuth(account,secret,'',data,()=>slug).valid(req)
+  assert.ok(restored())
+  assert.ok(!restored(password+'x'))
+  assert.ok(!restored(password,'other'))
+  for(const path of ['devices.json','records.ndjson']){
+    const text=readFileSync(join(data,path),'utf8')
+    for(const secret of [original.split('=')[1],password])assert.ok(!text.includes(secret))
+  }
+  assert.equal((await api('documents/zh',{password:'incorrect'})).status,403)
+  const logout=await api('logout',{})
+  assert.equal(logout.status,200)
+  assert.match(logout.headers.get('set-cookie'),/Max-Age=0/)
+  assert.ok(!restored())
+  assert.equal((await api('session',undefined,{cookie:original})).status,401)
+})
+test('menu and direct login share a verified device, not the URL identity or a different host account',async t=>{
+  const {api,account,password,cookie,data,url}=await fixture(t,{base:await identities(t)})
+  const direct={authorization:'Bearer alice'},menu={...direct,'x-docs-embedded':'1'}
+  const redir=await fetch(url+'/docs/admin?token=secret&src_url=private&lang=en',{redirect:'manual'})
+  assert.equal(redir.headers.get('location'),'./admin/?lang=en')
+  for(const [from,to] of [[direct,menu],[menu,direct]]){
+    const res=await api('login',{account,password,remember:true},from)
+    assert.equal(res.status,200)
+    const saved=cookie()
+    assert.equal((await api('session',undefined,to)).status,200)
+    assert.equal((await api('session',undefined,{...to,authorization:'Bearer alice-renewed'})).status,200)
+    for(const authorization of ['','Bearer bob','Bearer invalid']){
+      const wrong={...to,authorization}
+      assert.equal((await api('session?user_id=1',undefined,wrong)).status,401)
+      assert.equal((await api('rules',{password},wrong)).status,401)
+    }
+    assert.equal((await api('logout',{},to)).status,200)
+    assert.equal((await api('session',undefined,{...from,cookie:saved})).status,401)
+    for(const file of ['devices.json','records.ndjson'])assert.doesNotMatch(readFileSync(join(data,file),'utf8'),/alice|Bearer|invalid/)
+  }
+})
+test('only explicit opt-in lasts 30 days and a new login replaces the prior device',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()})
+  const {api,account,password,cookie,settings,data}=await fixture(t)
+  const signIn=remember=>api('login',{account,password,remember})
+  const check=async value=>(await api('session',undefined,{cookie:value})).status
+  const short=await signIn('true')
+  assert.doesNotMatch(short.headers.get('set-cookie'),/Max-Age/)
+  t.mock.timers.tick(8*3600000)
+  assert.equal(await check(cookie()),401)
+  await signIn(true)
+  const original=cookie()
+  await signIn(false)
+  assert.equal(await check(original),401)
+  await signIn(true)
+  const device=cookie()
+  t.mock.timers.tick(30*86400000-1)
+  assert.equal(await check(device),200)
+  t.mock.timers.tick(1)
+  assert.equal(await check(device),401)
+  await signIn(true)
+  assert.equal((await settings({slug:'new-admin'})).status,200)
+  assert.deepEqual(JSON.parse(readFileSync(join(data,'devices.json'),'utf8')),[])
 })
 test('login throttling ignores forged forwarding headers',async t=>{
   const {api,login}=await fixture(t)

@@ -1,11 +1,26 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { check, digest, normalizeIP, Problem } from './files.js'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { join } from 'node:path'
+import { check, digest, normalizeIP, Problem, readJson, writeJson } from './files.js'
 
-export function adminAuth(account,password,proxy){
+const deviceSeconds=30*86400
+const maxSessions=128
+
+export function adminAuth(account,password,proxy,data,getSlug){
   check(/^[a-zA-Z0-9_.@-]{2,64}$/.test(account||'') && password?.trim().length>=16,'请设置有效管理员账号及至少 16 位的随机密码')
   check(!proxy || normalizeIP(proxy),'可信代理必须为单个 IP')
   const expected=Buffer.from(digest(JSON.stringify([account,password])))
   const sessions=new Map(),attempts=new Map()
+  const file=join(data,'devices.json')
+  const usable=entry=>Array.isArray(entry) && /^[a-f0-9]{64}$/.test(entry[0]) &&
+    Number.isSafeInteger(entry[1]?.until) && entry[1].until>Date.now() && typeof entry[1].scope==='string'
+  const devices=new Map(readJson(file,[]).filter(usable).slice(-maxSessions))
+  // Only store a keyed fingerprint. Old cookies cannot authenticate with new credentials or a new entry.
+  const fingerprint=token=>createHmac('sha256',expected).update(`docs:${getSlug()}:${token}`).digest('hex')
+  function persist(){writeJson(file,Array.from(devices))}
+  function revoke(){
+    sessions.clear()
+    if(devices.size){devices.clear();persist()}
+  }
   function clientIP(req){
     const peer=normalizeIP(req.socket.remoteAddress)
     if(!proxy || peer!==normalizeIP(proxy))return peer
@@ -22,21 +37,34 @@ export function adminAuth(account,password,proxy){
     }
     attempts.delete(ip)
   }
-  const sessionId=req=>digest((req.headers.cookie||'').match(/(?:^|;\s*)docs_desk=([a-f0-9]{64})(?:;|$)/)?.[1]||'')
-  function valid(req){return sessions.get(sessionId(req))>Date.now()}
-  function issue(req,res,login){
-    sessions.delete(sessionId(req))
+  function sessionId(req){
+    const token=(req.headers.cookie||'').match(/(?:^|;\s*)docs_desk=([a-f0-9]{64})(?:;|$)/)?.[1]
+    return token && fingerprint(token)
+  }
+  function session(req){
+    const id=sessionId(req)
+    const entry=sessions.get(id)??devices.get(id)
+    if(entry?.until>Date.now())return {scope:entry.scope,remember:devices.has(id)}
+  }
+  function valid(req,scope=''){return session(req)?.scope===scope}
+  function issue(req,res,login,remember=false,scope=''){
+    const id=sessionId(req)
+    sessions.delete(id)
+    const removed=devices.delete(id)
     const token=login?randomBytes(32).toString('hex'):''
     if(login){
-      for(const [id,until] of sessions)if(until<=Date.now())sessions.delete(id)
-      while(sessions.size>=128)sessions.delete(sessions.keys().next().value)
-      sessions.set(digest(token),Date.now()+8*3600000)
+      const pool=remember?devices:sessions,now=Date.now()
+      for(const [key,entry] of pool)if(entry.until<=now)pool.delete(key)
+      while(pool.size>=maxSessions)pool.delete(pool.keys().next().value)
+      pool.set(fingerprint(token),{until:now+(remember?deviceSeconds*1000:8*3600000),scope})
     }
+    if(removed||remember)persist()
     const secure=!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(req.headers.host||'')||req.headers['x-forwarded-proto']==='https'
+    const lifetime=!login?'; Max-Age=0':remember?`; Max-Age=${deviceSeconds}`:''
     // Omit Path: the browser scopes it to the external admin API directory even behind a prefix-stripping proxy.
-    res.setHeader('Set-Cookie',`docs_desk=${token}; HttpOnly; SameSite=Strict${secure?'; Secure':''}${login?'':'; Max-Age=0'}`)
+    res.setHeader('Set-Cookie',`docs_desk=${token}; HttpOnly; SameSite=Strict${secure?'; Secure':''}${lifetime}`)
   }
-  return {account,clientIP,verify,valid,issue,revoke:()=>sessions.clear()}
+  return {account,clientIP,verify,session,valid,issue,revoke}
 }
 
 export function upstream(base){

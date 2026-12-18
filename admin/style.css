@@ -11,6 +11,9 @@ small,.username{color:var(--muted);font-size:13px}
 .login{display:grid;place-items:center;padding:22px;min-height:100dvh;background:var(--rail)}
 .login .el-form{width:min(100%,380px);border:1px solid var(--el-border-color-lighter);border-radius:8px;padding:32px;background:var(--el-bg-color);box-shadow:0 6px 24px #16292708}
 .login .el-alert{margin:0 0 14px}
+.login .remember{margin:-6px 0 12px}
+.login .remember .el-checkbox{height:26px}
+.login .remember small{display:block;padding-left:22px;color:var(--el-text-color-secondary)}
 .login h1{font-size:19px;margin:20px 0}
 .login .el-button{width:100%;margin-top:5px}
 .brand,.reader-link,.toolbar,.line,.actions,.filters{display:flex;align-items:center;gap:10px}
@@ -29,6 +32,8 @@ small,.username{color:var(--muted);font-size:13px}
 .toolbar{height:60px;border-bottom:1px solid var(--el-border-color-lighter);padding-inline:18px 26px;gap:4px}
 .toolbar h1{margin-right:auto;margin-left:7px}
 .toolbar .el-button{font-size:17px;width:34px}
+.host-link .toolbar{padding-right:var(--host-right)}
+@media(max-width:540px){.host-link .toolbar{height:calc(44px + var(--host-top));padding:var(--host-top) 8px 0}}
 .toolbar .el-button+.el-button,.filters .el-button+.el-button,.editor-actions .el-button+.el-button{margin:0}
 .username{overflow:hidden;max-width:220px;white-space:nowrap;text-overflow:ellipsis;margin:0 6px}
 .panel{max-width:1600px;margin:auto;padding:24px 30px 44px}
