@@ -257,14 +257,17 @@ test('remembered device works after reopening and logout revokes an older cookie
   await expect(expired.getByRole('checkbox',{name:'记住密码'})).not.toBeChecked()
   await expect(expired.getByPlaceholder('请输入密码')).toHaveValue('')
 })
-test('remembered admin works menu to direct and back, rechecks account changes and synchronizes logout',async t=>{
+test('remembered admin ignores host account changes, never sends host credentials and synchronizes logout',async t=>{
   const {page,url,account,password}=await setup(t,{base:await identities(t)})
   const menu=await page.context().newPage(),frame=menu.frameLocator('iframe')
   const direct=url+'/docs/admin/',parent=url+'/custom/desk'
   await menu.route(parent,r=>r.fulfill({contentType:'text/html',body:`<div style="position:relative;width:100%"><iframe style="width:100%;height:650px;border:0" src="${direct}?ui_mode=embedded&token=alice"></iframe><a class="custom-open-fab" style="position:absolute;right:10px;top:10px;width:120px;height:36px">Open</a></div>`}))
   await menu.goto(url+'/healthz')
   const switchTo=id=>menu.evaluate(id=>localStorage.setItem('auth_token',id),id)
-  await switchTo('alice')
+  const leaked=[]
+  page.context().on('request',req=>{
+    if(req.url().startsWith(direct+'api/') && (req.headers().authorization || req.headers()['x-docs-embedded']))leaked.push(req.url())
+  })
   for(const fromMenu of [true,false]){
     const from=fromMenu?frame:page,other=fromMenu?page:frame
     if(fromMenu)await menu.goto(parent)
@@ -279,8 +282,10 @@ test('remembered admin works menu to direct and back, rechecks account changes a
     await expect(other.getByText('访问概况')).toBeVisible()
     expect(menu.frames()[1].url()).toBe(direct)
     await switchTo('bob')
-    for(const view of [page,frame])await expect(view.getByPlaceholder('请输入密码')).toHaveValue('')
-    await switchTo('alice-renewed')
+    await page.reload()
+    for(const view of [page,frame])await expect(view.getByText('访问概况')).toBeVisible()
+    await menu.evaluate(()=>localStorage.removeItem('auth_token'))
+    await menu.reload()
     for(const view of [page,frame])await expect(view.getByText('访问概况')).toBeVisible()
     await menu.setViewportSize({width:fromMenu?390:1280,height:760})
     await frame.getByRole('button',{name:'退出登录'}).click({trial:true})
@@ -289,6 +294,7 @@ test('remembered admin works menu to direct and back, rechecks account changes a
     expect((await page.context().cookies()).some(c=>c.name==='docs_desk')).toBe(false)
     await switchTo('alice')
   }
+  expect(leaked).toEqual([])
 })
 test('admin uses the login session; history restore; dirty prevention; navigation and logout',async t=>{
   const {page,shot,menu,button,content,confirm,signIn,url}=await setup(t)

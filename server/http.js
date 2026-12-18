@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { store, check, digest, limit, langs, Problem } from './files.js'
+import { store, check, limit, langs, Problem } from './files.js'
 import { adminAuth, upstream } from './auth.js'
 import { journal } from './records.js'
 import { updates } from './updates.js'
@@ -101,25 +101,7 @@ export async function makeServer({content,data,dist,account,password,proxy,base,
         (origin===`https://${req.headers.host}`||(origin===`http://${req.headers.host}`&&req.headers['x-forwarded-proto']!=='https')),'来源校验失败',403)
     }
     const login=!get && op==='login'
-    const embedded=req.headers['x-docs-embedded']==='1'
-    async function binding(remember){
-      const bearer=req.headers.authorization
-      if(!bearer){
-        check(!embedded||!remember,'请重新登录 Sub2API 后重试',401)
-        return embedded?'frame':''
-      }
-      // Only the configured upstream can associate different tokens with one user.
-      // With no upstream, pin to the current token without storing it or trusting its claims.
-      if(remember && verifyUser)return 'user:'+await verifyUser(req,ip)
-      return (remember?'device:':embedded?'frame:':'tab:')+digest(bearer)
-    }
-    let scope=''
-    if(!login){
-      const previous=await auth.session(req)
-      check(previous,'请重新登录',401)
-      scope=await binding(previous.remember)
-      check(await auth.valid(req,scope),'请重新登录',401)
-    }
+    if(!login)check(await auth.valid(req),'请重新登录',401)
     const match=op.match(/^documents\/(zh|en)$/)
     if(get){
       if(op==='session')return json({account:auth.account})
@@ -143,15 +125,14 @@ export async function makeServer({content,data,dist,account,password,proxy,base,
       try{auth.verify(ip,input.account,input.password)}
       catch(e){if(e.status!==429)await audit('登录失败',403);throw e}
       const remember=input.remember===true
-      const loginScope=await binding(remember)
       await db.write(async()=>{
-        await auth.issue(req,res,true,remember,loginScope)
+        await auth.issue(req,res,true,remember)
         await audit(remember?'登录 · 保持登录 30 天':'登录')
       })
       return json({account:auth.account})
     }
     return json(await db.write(async()=>{
-      check(await auth.valid(req,scope),'请重新登录',401)
+      check(await auth.valid(req),'请重新登录',401)
       if(op==='logout'){await auth.issue(req,res,false);await audit('退出登录');return {ok:true}}
       check(!['backup','switching'].includes((await updater.status()).phase),'系统正在备份或切换版本，请稍后重试',409)
       if(match)return files.publish(match[1],input,audit)

@@ -1,7 +1,10 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, timingSafeEqual, scryptSync } from 'node:crypto'
+import { SignJWT, jwtVerify } from 'jose'
 import { check, digest, normalizeIP, Problem } from './files.js'
 
 const deviceSeconds=30*86400
+const sessionSeconds=8*3600
+const issuer='docs',audience='docs-admin'
 const maxSessions=128
 
 export function adminAuth(account,password,proxy,db,slug,clock=Date.now){
@@ -9,8 +12,7 @@ export function adminAuth(account,password,proxy,db,slug,clock=Date.now){
   check(!proxy || normalizeIP(proxy),'可信代理必须为单个 IP')
   const expected=Buffer.from(digest(JSON.stringify([account,password])))
   const sessions=new Map(),attempts=new Map()
-  // Only store a keyed fingerprint. Old cookies cannot authenticate with new credentials or a new entry.
-  const fingerprint=token=>createHmac('sha256',expected).update(`docs:${slug}:${token}`).digest('hex')
+  const signingKey=scryptSync(password,JSON.stringify(['docs-admin-jwt-v1',account,slug]),32)
   function clientIP(req){
     const peer=normalizeIP(req.socket.remoteAddress)
     if(!proxy || peer!==normalizeIP(proxy))return peer
@@ -27,39 +29,49 @@ export function adminAuth(account,password,proxy,db,slug,clock=Date.now){
     }
     attempts.delete(ip)
   }
-  function sessionId(req){
-    const token=(req.headers.cookie||'').match(/(?:^|;\s*)docs_desk=([a-f0-9]{64})(?:;|$)/)?.[1]
-    return token && fingerprint(token)
+  function cookie(req){
+    return (req.headers.cookie||'').match(/(?:^|;\s*)docs_desk=([\w.-]{1,2048})(?:;|$)/)?.[1] || ''
   }
-  async function session(req){
-    const id=sessionId(req)
-    if(!id)return
-    const entry=sessions.get(id)
-    if(entry?.until>clock())return {scope:entry.scope,remember:false}
-    const device=await db.first('SELECT scope FROM docs_devices WHERE fingerprint=$1 AND expires>$2',id,clock())
-    if(device)return {scope:device.scope,remember:true}
+  async function valid(req){
+    const token=cookie(req)
+    if(!token)return false
+    let claims
+    try{
+      const {payload}=await jwtVerify(token,signingKey,{
+        algorithms:['HS256'],typ:'JWT',issuer,audience,subject:account,currentDate:new Date(clock()),
+        maxTokenAge:deviceSeconds,requiredClaims:['exp','iat','jti','kind']
+      })
+      claims=payload
+    }catch{return false}
+    if(typeof claims.jti!=='string'||!/^[a-f0-9]{32}$/.test(claims.jti))return false
+    const id=digest(token)
+    if(claims.kind==='session')return sessions.get(id)>clock()
+    if(claims.kind!=='device')return false
+    return !!await db.first('SELECT 1 FROM docs_devices WHERE fingerprint=$1 AND expires>$2 AND scope=$3',id,clock(),audience)
   }
-  async function valid(req,scope=''){return (await session(req))?.scope===scope}
-  async function issue(req,res,login,remember=false,scope=''){
-    const id=sessionId(req)
+  async function issue(req,res,login,remember=false){
+    const id=digest(cookie(req)),now=clock()
     sessions.delete(id)
-    await db.run('DELETE FROM docs_devices WHERE fingerprint=$1 OR expires<=$2',[id||'',clock()])
-    const token=login?randomBytes(32).toString('hex'):''
+    await db.run('DELETE FROM docs_devices WHERE fingerprint=$1 OR expires<=$2',[id,now])
+    const until=now+(remember?deviceSeconds:sessionSeconds)*1000
+    const token=login?await new SignJWT({kind:remember?'device':'session'})
+      .setProtectedHeader({alg:'HS256',typ:'JWT'}).setIssuer(issuer).setAudience(audience).setSubject(account)
+      .setJti(randomBytes(16).toString('hex')).setIssuedAt(Math.floor(now/1000)).setExpirationTime(Math.ceil(until/1000))
+      .sign(signingKey):''
     if(login&&remember){
-      await db.run('INSERT INTO docs_devices VALUES($1,$2,$3)',[fingerprint(token),clock()+deviceSeconds*1000,scope])
+      await db.run('INSERT INTO docs_devices VALUES($1,$2,$3)',[digest(token),until,audience])
       await db.run('DELETE FROM docs_devices WHERE fingerprint IN (SELECT fingerprint FROM docs_devices ORDER BY expires DESC OFFSET $1)',[maxSessions])
     }else if(login){
-      const pool=sessions,now=clock()
-      for(const [key,entry] of pool)if(entry.until<=now)pool.delete(key)
-      while(pool.size>=maxSessions)pool.delete(pool.keys().next().value)
-      pool.set(fingerprint(token),{until:now+8*3600000,scope})
+      for(const [key,expires] of sessions)if(expires<=now)sessions.delete(key)
+      while(sessions.size>=maxSessions)sessions.delete(sessions.keys().next().value)
+      sessions.set(digest(token),until)
     }
     const secure=!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(req.headers.host||'')||req.headers['x-forwarded-proto']==='https'
     const lifetime=!login?'; Max-Age=0':remember?`; Max-Age=${deviceSeconds}`:''
     // Omit Path: the browser scopes it to the external admin API directory even behind a prefix-stripping proxy.
     res.setHeader('Set-Cookie',`docs_desk=${token}; HttpOnly; SameSite=Strict${secure?'; Secure':''}${lifetime}`)
   }
-  return {account,clientIP,verify,session,valid,issue}
+  return {account,clientIP,verify,valid,issue}
 }
 
 export function upstream(base){

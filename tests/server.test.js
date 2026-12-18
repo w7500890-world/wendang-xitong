@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { decodeJwt } from 'jose'
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
-import { fixture, identities, listen } from './fixture.js'
+import { fixture, listen } from './fixture.js'
 import { adminAuth } from '../server/auth.js'
 import { normalizeIP, parseTarget } from '../server/files.js'
 import { updates } from '../server/updates.js'
@@ -27,6 +28,13 @@ test('remembered login survives a restart, is bound to credentials and entry, an
   assert.equal(saved.status,200)
   assert.match(saved.headers.get('set-cookie'),/HttpOnly; SameSite=Strict; Secure; Max-Age=2592000/)
   const original=cookie(),req={headers:{cookie:original}}
+  const claims=decodeJwt(original.split('=')[1])
+  assert.equal(claims.iss,'docs')
+  assert.equal(claims.aud,'docs-admin')
+  assert.equal(claims.sub,account)
+  assert.equal(claims.kind,'device')
+  assert.equal((await api('session',undefined,{cookie:original.slice(0,-8)+'abcdefgh'})).status,401)
+  assert.equal((await api('session',undefined,{cookie:'docs_desk='+'0'.repeat(64)})).status,401)
   const restored=(secret=password,slug='admin')=>adminAuth(account,secret,'',db,slug).valid(req)
   assert.ok(await restored())
   assert.ok(!await restored(password+'x'))
@@ -42,9 +50,11 @@ test('remembered login survives a restart, is bound to credentials and entry, an
   assert.ok(!await restored())
   assert.equal((await api('session',undefined,{cookie:original})).status,401)
 })
-test('menu and direct login share a verified device, not the URL identity or a different host account',async t=>{
-  const {api,account,password,cookie,db,url}=await fixture(t,{base:await identities(t)})
-  const direct={authorization:'Bearer alice'},menu={...direct,'x-docs-embedded':'1'}
+test('admin login and edits work in either entry point with no host calls or host credentials',async t=>{
+  let calls=0
+  const base=await listen(t,createServer((_req,res)=>{calls++;res.writeHead(503).end()}))
+  const {api,account,password,cookie,db,url,settings}=await fixture(t,{base})
+  const direct={},menu={'x-docs-embedded':'1'}
   const redir=await fetch(url+'/docs/admin?token=secret&src_url=private&lang=en',{redirect:'manual'})
   assert.equal(redir.headers.get('location'),'./admin/?lang=en')
   for(const [from,to] of [[direct,menu],[menu,direct]]){
@@ -55,13 +65,20 @@ test('menu and direct login share a verified device, not the URL identity or a d
     assert.equal((await api('session',undefined,{...to,authorization:'Bearer alice-renewed'})).status,200)
     for(const authorization of ['','Bearer bob','Bearer invalid']){
       const wrong={...to,authorization}
-      assert.equal((await api('session?user_id=1',undefined,wrong)).status,401)
-      assert.equal((await api('rules',{password},wrong)).status,401)
+      assert.equal((await api('session?user_id=1',undefined,wrong)).status,200)
+      assert.equal((await api('session',undefined,{...wrong,cookie:''})).status,401)
+      const config=(await api('settings')).body
+      assert.equal((await api('settings',config,wrong)).status,200)
     }
     assert.equal((await api('logout',{},to)).status,200)
     assert.equal((await api('session',undefined,{...from,cookie:saved})).status,401)
     for(const table of ['docs_devices','docs_records'])assert.doesNotMatch(JSON.stringify(await db.rows('SELECT * FROM '+table)),/alice|Bearer|invalid/)
   }
+  assert.equal(calls,0)
+  await api('login',{account,password})
+  assert.equal((await settings({restricted:true})).status,200)
+  assert.equal((await fetch(url+'/docs/zh.md',{headers:{authorization:'Bearer alice'}})).status,503)
+  assert.equal(calls,1)
 })
 test('only explicit opt-in lasts 30 days and a new login replaces the prior device',async t=>{
   let now=Date.now()
